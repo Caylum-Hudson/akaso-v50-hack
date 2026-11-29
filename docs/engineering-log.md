@@ -1,4 +1,4 @@
-# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → L9`)
+# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LA`)
 
 Detailed chronological engineering notebook capturing every discovery, firmware address, hardware register, bug post-mortem, and benchmark dataset for future writeups and video breakdowns.
 
@@ -92,7 +92,22 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
 | `180.75 MHz` | `723 / 4` | `10.44 MB/s` | `38.10 MB/s` | +3.65× | LOCKED (minor TX retries) |
 | `198.00 MHz` | `594 / 3` | `41.34 MB/s` | `39.51 MB/s` | — | LOCKED (minor TX retries) |
 
-- **Significance:** **`49.54 MB/s`** sustained (`0 CRC errors`) at `129.60 MHz` + `TX_INV=1` exceeds the **`46.6 MB/s`** data rate of **1920×1080 @ 24 fps 12-bit RAW-ABC** (`1.94 MB/frame`) — enabling **unlimited-length 1080p24 12-bit Bayer RAW video** with zero hardware modification!
+- **Significance:** **`49.54 MB/s`** sustained (`0 CRC errors`) at `129.60 MHz` + `TX_INV=1` exceeded the **`46.6 MB/s`** data rate of **1920×1080 @ 24 fps 12-bit RAW-ABC** (`1.94 MB/frame`).
+
+### `TJT12052018_LA` — Deep SDIO Sweep (`144.60 MHz` Record: `51.28 MB/s`) & `0x100040AD` Bit Decode
+- Expanded `.text` cave from `2,568 B` → **`6,560 B`** (`0x403C3900..0x403C52A0`, verified 0 external `B`/`BL` targets inside unreachable UART `cmd_sd` shell handlers).
+- **New All-Time Record — Untested `144.60 MHz` (`PLL1 723 / 5`), 16 MB Sequential Writes:**
+  - `TX_INV = 0` (`0x100040AC = 0x00`): `337 ms` → **`47.48 MB/s`** (`clk_after = 144.60 MHz`, **LOCKED, 0 CRC errors**)
+  - **`TX_INV = 1` (`0x100040AC = 0x40`): `312 ms` → `51.28 MB/s` (`clk_after = 144.60 MHz`, LOCKED, 0 CRC errors — +30.8% over stock `39.22 MB/s`!)**
+  - Sits cleanly `3.9 MHz` below the `148.5 MHz` PCB resonance notch, delivering **`70.9%`** of the `72.30 MB/s` raw 4-bit wire rate through ExFAT!
+- **198.00 MHz (`594 / 3`) Drive × TX × 16-Tap Phase Sweep (24 Tests, 4 MB each):**
+  - All 8 combinations of `drv ∈ {0, 1, 2, 3}` × `TX_INV ∈ {0, 1}` dropped immediately `198.0 → 99.0 MHz` on writes (`34.5–38.8 MB/s`, i.e., `99 MHz` speed).
+  - All 16 single-axis `phase` taps (`0..15`, keeping `base_latch` from CMD19) also dropped `198.0 → 99.0 MHz` (`2.9–40.0 MB/s`).
+- **Key Discovery from Disassembling `Qscan` (`0x401AF5E0`):**
+  - Decoded the exact hardware bitfields of `0x100040AD` (`FN_SD_PHASE_SET`):
+    - `bits[2:0]`: `clk_delay` (`0..7` taps), `bit[3]`: `clk_rvs` (signed `phase ∈ [-8, +7]` → **SD CLK output phase**)
+    - `bits[7:5]`: `data_delay` (`0..7` taps), `bit[4]`: `pos_latch` (signed `latch ∈ [-8, +7]` → **RX data sample latch**)
+  - **Why sweeping `phase` alone failed at `198 MHz`:** Shifting `clk_delay` (`bits[3:0]`) shifts the round-trip timing of the card's write CRC status token, invalidating the CMD19 `latch` (`bits[7:4]`) unless both are co-swept (like iCatch's built-in 2D `Qscan` matrix!). Also, `162.0 MHz` (`648/4`) and `180.75 MHz` (`723/4`) have NOT yet been tested with `drv` + 2D `phase × latch` tuning, nor have we separated raw block write speed (`sdSectorWrite`) from ExFAT cluster allocation overhead at `144.6 MHz`.
 
 ---
 
