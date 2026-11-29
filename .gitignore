@@ -1,0 +1,23 @@
+# Python virtualenvs & caches
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Raw captures & large binary firmware dumps/builds (copyrighted stock blobs + multi-hundred-MB RAW takes)
+captures/
+firmware/downloads/
+firmware/extracted/
+firmware/carved/
+firmware/builds/
+*.BRN
+*.brn
+*.RVD
+*.rvd
+*.RAW
+*.raw
+*.BIN
+*.bin
+*.o
+*.rar
+*.zip
