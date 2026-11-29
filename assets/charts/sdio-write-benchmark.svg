@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 390" width="820" height="390">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .panel { fill: #161b22; stroke: #30363d; stroke-width: 1; }
+      .title { font: 700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
+      .sub { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #8b949e; }
+      .axis { font: 400 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #8b949e; }
+      .val { font: 700 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .lbl { font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #e6edf3; }
+      .note { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .grid { stroke: #21262d; stroke-width: 1; stroke-dasharray: 3,3; }
+    </style>
+  </defs>
+  <rect class="bg" width="820" height="390" rx="10"/>
+  <rect class="panel" x="14" y="14" width="792" height="362" rx="8"/>
+
+  <text x="34" y="42" class="title">AKASO V50 Pro SDIO Real Sequential Write Speed: Stock vs SDR104 Unlock + TX Phase Invert</text>
+  <text x="34" y="60" class="sub">16 MB sequential writes on 64 GB ExFAT UHS-I card (Mac ceiling 77.3 MB/s) · 192+ MB free DDR3 RAM · Zero soldering</text>
+
+  <!-- Plot area: x=62..786, y=86..306 (height 220 -> 0..80 MB/s, 2.75 px per MB/s) -->
+  <line class="grid" x1="62" y1="306" x2="786" y2="306"/>
+  <line class="grid" x1="62" y1="251" x2="786" y2="251"/>
+  <line class="grid" x1="62" y1="196" x2="786" y2="196"/>
+  <line class="grid" x1="62" y1="141" x2="786" y2="141"/>
+  <line class="grid" x1="62" y1="86"  x2="786" y2="86"/>
+
+  <g class="axis" text-anchor="end">
+    <text x="54" y="310">0</text>
+    <text x="54" y="255">20</text>
+    <text x="54" y="200">40</text>
+    <text x="54" y="145">60</text>
+    <text x="54" y="90">80 MB/s</text>
+  </g>
+
+  <!-- Reference lines -->
+  <!-- 77.3 MB/s -> y = 306 - 77.3*2.75 = 93.4 -->
+  <line x1="62" y1="93.4" x2="786" y2="93.4" stroke="#58a6ff" stroke-width="1.4" stroke-dasharray="5,4"/>
+  <text x="782" y="108" class="note" fill="#58a6ff" text-anchor="end">SD Card Ceiling on Mac: 77.3 MB/s</text>
+
+  <!-- 46.6 MB/s (1080p24 12-bit RAW-ABC) -> y = 306 - 46.6*2.75 = 177.9 -->
+  <line x1="62" y1="177.9" x2="786" y2="177.9" stroke="#f0883e" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="782" y="172" class="note" fill="#f0883e" text-anchor="end">1080p 24fps 12-bit RAW-ABC Target: 46.6 MB/s</text>
+
+  <!-- Stock 99.0 MHz single bar at x=82 (w=46): 39.22 MB/s -> h=107.9, y=198.1 -->
+  <rect x="84" y="198.1" width="46" height="107.9" rx="4" fill="#6e7681"/>
+  <text x="107" y="192" class="val" fill="#c9d1d9" text-anchor="middle">39.2</text>
+  <text x="107" y="324" class="lbl" text-anchor="middle">99.0 MHz</text>
+  <text x="107" y="338" class="sub" text-anchor="middle" font-size="10">Stock SDR50</text>
+
+  <!-- Grouped pairs (L8 TX=0 in blue #388bfd, L9 TX_INV=1 in green #3fb950; drops in red #f85149) -->
+  <!-- Group centers: 204, 304, 404, 504, 604, 704 (bar w=32, gap=6 -> left=c-35, right=c+3) -->
+
+  <rect x="169" y="179.2" width="32" height="126.8" rx="3" fill="#388bfd" opacity="0.88"/>
+  <text x="185" y="173.2" class="val" fill="#79c0ff" text-anchor="middle">46.1</text>
+  <rect x="207" y="177.4" width="32" height="128.6" rx="3" fill="#2ea043"/>
+  <text x="223" y="171.4" class="val" fill="#3fb950" text-anchor="middle">46.8</text>
+  <text x="204" y="324" class="lbl" text-anchor="middle">118.8 MHz</text>
+  <text x="204" y="338" class="sub" text-anchor="middle" font-size="10">594/5</text>
+
+  <rect x="269" y="193.2" width="32" height="112.8" rx="3" fill="#388bfd" opacity="0.88"/>
+  <text x="285" y="187.2" class="val" fill="#79c0ff" text-anchor="middle">41.0</text>
+  <rect x="307" y="169.8" width="32" height="136.2" rx="3" fill="#3fb950"/>
+  <text x="323" y="163.8" class="val" fill="#3fb950" text-anchor="middle">49.5</text>
+  <text x="304" y="324" class="lbl" text-anchor="middle">129.6 MHz</text>
+  <text x="304" y="338" class="sub" text-anchor="middle" font-size="10">648/5</text>
+
+  <rect x="369" y="296.6" width="32" height="9.4" rx="3" fill="#f85149" opacity="0.88"/>
+  <text x="385" y="290.6" class="val" fill="#f85149" text-anchor="middle">3.4</text>
+  <rect x="407" y="296.1" width="32" height="9.9" rx="3" fill="#f85149"/>
+  <text x="423" y="290.1" class="val" fill="#f85149" text-anchor="middle">3.6</text>
+  <text x="404" y="324" class="lbl" text-anchor="middle">148.5 MHz</text>
+  <text x="404" y="338" class="sub" text-anchor="middle" font-size="10">594/4</text>
+
+  <rect x="469" y="271.5" width="32" height="34.5" rx="3" fill="#388bfd" opacity="0.88"/>
+  <text x="485" y="265.5" class="val" fill="#79c0ff" text-anchor="middle">12.5</text>
+  <rect x="507" y="212.6" width="32" height="93.4" rx="3" fill="#2ea043"/>
+  <text x="523" y="206.6" class="val" fill="#7ee787" text-anchor="middle">34.0</text>
+  <text x="504" y="324" class="lbl" text-anchor="middle">162.0 MHz</text>
+  <text x="504" y="338" class="sub" text-anchor="middle" font-size="10">648/4</text>
+
+  <rect x="569" y="277.3" width="32" height="28.7" rx="3" fill="#388bfd" opacity="0.88"/>
+  <text x="585" y="271.3" class="val" fill="#79c0ff" text-anchor="middle">10.4</text>
+  <rect x="607" y="201.2" width="32" height="104.8" rx="3" fill="#2ea043"/>
+  <text x="623" y="195.2" class="val" fill="#7ee787" text-anchor="middle">38.1</text>
+  <text x="604" y="324" class="lbl" text-anchor="middle">180.8 MHz</text>
+  <text x="604" y="338" class="sub" text-anchor="middle" font-size="10">723/4</text>
+
+  <rect x="669" y="192.3" width="32" height="113.7" rx="3" fill="#388bfd" opacity="0.88"/>
+  <text x="685" y="186.3" class="val" fill="#79c0ff" text-anchor="middle">41.3</text>
+  <rect x="707" y="197.3" width="32" height="108.7" rx="3" fill="#2ea043"/>
+  <text x="723" y="191.3" class="val" fill="#7ee787" text-anchor="middle">39.5</text>
+  <text x="704" y="324" class="lbl" text-anchor="middle">198.0 MHz</text>
+  <text x="704" y="338" class="sub" text-anchor="middle" font-size="10">594/3</text>
+
+  <!-- Highlight badge on 49.5 MB/s peak -->
+  <rect x="285" y="132" width="110" height="20" rx="4" fill="#1f6feb" opacity="0.22" stroke="#3fb950" stroke-width="1"/>
+  <text x="340" y="146" class="note" fill="#3fb950" text-anchor="middle">PEAK: 49.5 MB/s (+26%)</text>
+
+  <!-- Legend -->
+  <g transform="translate(34, 355)">
+    <rect x="0" y="0" width="10" height="10" rx="2" fill="#6e7681"/>
+    <text x="15" y="9" class="sub">Stock SDR50 (99 MHz cap)</text>
+    <rect x="190" y="0" width="10" height="10" rx="2" fill="#388bfd"/>
+    <text x="205" y="9" class="sub">L8 SDR104 (TX phase = 0x00)</text>
+    <rect x="395" y="0" width="10" height="10" rx="2" fill="#3fb950"/>
+    <text x="410" y="9" class="sub">L9 SDR104 + TX Phase Invert (0x40)</text>
+    <rect x="635" y="0" width="10" height="10" rx="2" fill="#f85149"/>
+    <text x="650" y="9" class="sub">PCB Notch / Fallback</text>
+  </g>
+</svg>

@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 360" width="820" height="360">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .panel { fill: #161b22; stroke: #30363d; stroke-width: 1; }
+      .title { font: 700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
+      .sub { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #8b949e; }
+      .axis { font: 400 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #8b949e; }
+      .note { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .grid { stroke: #21262d; stroke-width: 1; stroke-dasharray: 3,3; }
+    </style>
+  </defs>
+  <rect class="bg" width="820" height="360" rx="10"/>
+  <rect class="panel" x="14" y="14" width="792" height="332" rx="8"/>
+
+  <text x="34" y="42" class="title">Direct Manual Exposure Verification (TJT12052018_L4 · 4320×2416 12-bit Bayer RAW)</text>
+  <text x="34" y="60" class="sub">Fixed ISO 200 (AgcIdx=64 locked) · Mid-take shutter step 1.95 ms (ExpIdx=144) → 7.81 ms (ExpIdx=112) at Frame 10</text>
+
+  <!-- Plot area: x=68..780 (w=712, 19 intervals -> dx=37.47), y=86..286 (h=200, 0..3200 DN -> 0.0625 px/DN) -->
+  <line class="grid" x1="68" y1="286" x2="780" y2="286"/>
+  <line class="grid" x1="68" y1="236" x2="780" y2="236"/>
+  <line class="grid" x1="68" y1="186" x2="780" y2="186"/>
+  <line class="grid" x1="68" y1="136" x2="780" y2="136"/>
+  <line class="grid" x1="68" y1="86"  x2="780" y2="86"/>
+
+  <g class="axis" text-anchor="end">
+    <text x="60" y="290">0</text>
+    <text x="60" y="240">800</text>
+    <text x="60" y="190">1600</text>
+    <text x="60" y="140">2400</text>
+    <text x="60" y="90">3200 DN</text>
+  </g>
+
+  <rect x="442.7" y="86" width="112.4" height="200" fill="#f0883e" opacity="0.12"/>
+  <line x1="442.7" y1="86" x2="442.7" y2="286" stroke="#f0883e" stroke-width="1.5" stroke-dasharray="5,4"/>
+  <text x="436.7" y="102" class="note" fill="#f0883e" text-anchor="end">Step Commanded (F10)</text>
+  <text x="498.9" y="122" class="note" fill="#f0883e" text-anchor="middle">2-Frame</text>
+  <text x="498.9" y="136" class="note" fill="#f0883e" text-anchor="middle">Sensor Latency</text>
+
+  <polyline fill="none" stroke="#3fb950" stroke-width="2.5" points="68.0,244.6 105.5,244.6 142.9,244.6 180.4,244.6 217.9,244.6 255.4,244.6 292.8,244.6 330.3,244.6 367.8,244.6 405.3,244.6 442.7,244.6 480.2,244.6 517.7,244.5 555.2,110.8 592.6,111.0 630.1,111.0 667.6,111.0 705.1,110.9 742.5,111.0 780.0,110.9"/>
+  <polyline fill="none" stroke="#58a6ff" stroke-width="2.5" points="68.0,270.5 105.5,270.5 142.9,270.5 180.4,270.5 217.9,270.5 255.4,270.5 292.8,270.5 330.3,270.5 367.8,270.5 405.3,270.5 442.7,270.5 480.2,270.5 517.7,270.5 555.2,220.8 592.6,220.7 630.1,220.8 667.6,220.8 705.1,220.8 742.5,220.8 780.0,220.8"/>
+  <circle cx="68.0" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="68.0" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <text x="68.0" y="304" class="axis" text-anchor="middle">F0</text>
+  <circle cx="105.5" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="105.5" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <circle cx="142.9" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="142.9" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <text x="142.9" y="304" class="axis" text-anchor="middle">F2</text>
+  <circle cx="180.4" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="180.4" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <circle cx="217.9" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="217.9" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <text x="217.9" y="304" class="axis" text-anchor="middle">F4</text>
+  <circle cx="255.4" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="255.4" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <circle cx="292.8" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="292.8" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <text x="292.8" y="304" class="axis" text-anchor="middle">F6</text>
+  <circle cx="330.3" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="330.3" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <circle cx="367.8" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="367.8" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <text x="367.8" y="304" class="axis" text-anchor="middle">F8</text>
+  <circle cx="405.3" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="405.3" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <circle cx="442.7" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="442.7" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <text x="442.7" y="304" class="axis" text-anchor="middle">F10</text>
+  <circle cx="480.2" cy="244.6" r="3.5" fill="#3fb950"/>
+  <circle cx="480.2" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <circle cx="517.7" cy="244.5" r="3.5" fill="#3fb950"/>
+  <circle cx="517.7" cy="270.5" r="3.5" fill="#58a6ff"/>
+  <text x="517.7" y="304" class="axis" text-anchor="middle">F12</text>
+  <circle cx="555.2" cy="110.8" r="3.5" fill="#3fb950"/>
+  <circle cx="555.2" cy="220.8" r="3.5" fill="#58a6ff"/>
+  <circle cx="592.6" cy="111.0" r="3.5" fill="#3fb950"/>
+  <circle cx="592.6" cy="220.7" r="3.5" fill="#58a6ff"/>
+  <text x="592.6" y="304" class="axis" text-anchor="middle">F14</text>
+  <circle cx="630.1" cy="111.0" r="3.5" fill="#3fb950"/>
+  <circle cx="630.1" cy="220.8" r="3.5" fill="#58a6ff"/>
+  <circle cx="667.6" cy="111.0" r="3.5" fill="#3fb950"/>
+  <circle cx="667.6" cy="220.8" r="3.5" fill="#58a6ff"/>
+  <text x="667.6" y="304" class="axis" text-anchor="middle">F16</text>
+  <circle cx="705.1" cy="110.9" r="3.5" fill="#3fb950"/>
+  <circle cx="705.1" cy="220.8" r="3.5" fill="#58a6ff"/>
+  <circle cx="742.5" cy="111.0" r="3.5" fill="#3fb950"/>
+  <circle cx="742.5" cy="220.8" r="3.5" fill="#58a6ff"/>
+  <text x="742.5" y="304" class="axis" text-anchor="middle">F18</text>
+  <circle cx="780.0" cy="110.9" r="3.5" fill="#3fb950"/>
+  <circle cx="780.0" cy="220.8" r="3.5" fill="#58a6ff"/>
+  <text x="780.0" y="304" class="axis" text-anchor="middle">F19</text>
+
+  <!-- Annotations -->
+  <text x="236.6" y="232.6" class="note" fill="#3fb950" text-anchor="middle">Center Green: 662.8 DN (±0.05%)</text>
+  <text x="236.6" y="286.5" class="note" fill="#58a6ff" text-anchor="middle">Frame Mean: 248.3 DN (±0.08%)</text>
+  <text x="667.6" y="100.9" class="note" fill="#3fb950" text-anchor="middle">2800.9 DN (4.23× jump)</text>
+  <text x="667.6" y="210.8" class="note" fill="#58a6ff" text-anchor="middle">1043.8 DN (4.20× jump)</text>
+
+  <!-- Legend -->
+  <g transform="translate(34, 324)">
+    <rect x="0" y="0" width="12" height="4" y="4" rx="2" fill="#3fb950"/>
+    <text x="18" y="10" class="sub">Center Green Patch (12-bit linear DN)</text>
+    <rect x="265" y="4" width="12" height="4" rx="2" fill="#58a6ff"/>
+    <text x="283" y="10" class="sub">Full-Frame Mean (12-bit linear DN)</text>
+    <rect x="520" y="1" width="10" height="10" rx="2" fill="#f0883e" opacity="0.4"/>
+    <text x="536" y="10" class="sub">MN34110 Exposure Pipeline Window</text>
+  </g>
+</svg>

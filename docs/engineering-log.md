@@ -1,0 +1,110 @@
+# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → L9`)
+
+Detailed chronological engineering notebook capturing every discovery, firmware address, hardware register, bug post-mortem, and benchmark dataset for future writeups and video breakdowns.
+
+---
+
+## 1. Hardware Platform Profile
+- **Camera:** AKASO V50 Pro (Hardware Revision `V6`, stock `TJT08302018_V6`; matched cleanly to official `TJT12052018_V6` image — note `V5` builds have incompatible touchscreen drivers).
+- **SoC / OS:** iCatch **V50 / SPCA6500** ARMv7-A Cortex-A7 running **ThreadX Cortex-A7/GNU G5.7.5.2**, base virtual address `0x40000000` (`offset3` starts at `0x612120` in `SPHOST.BRN`).
+- **Image Sensor:** Panasonic **MN34110** (14 MP CMOS; live-view RAW modes observed: `4320×2416` 12-bit RAW-ABC in 4K30, `2160×1216` 8-bit Bayer in 1080P60).
+- **IMU / Gyroscope:** InvenSense **ICG-20660** (SPI/I2C bus `0x30`, direct burst read from reg `0x41` via `0x401DA104`, initialized via `0x401D9FA0`).
+- **Display / Wi-Fi:** `ST7789` LCD, `RTL8189ES` SDIO Wi-Fi.
+- **Free DDR3 RAM in Video Preview:** **≥ 192 MB** (verified by allocating `24 × 8 MB` contiguous blocks simultaneously via `osMemAlloc` @ `0x4066AB88`).
+- **Parent PLL Clocks (Measured Live on Hardware):**
+  - `PLL0` (`0x405F8E7C`): **`648.00 MHz`**
+  - `PLL1` (`0x405F8EF0`): **`723.00 MHz`**
+  - `PLL2` (`0x405F8F64`): **`594.00 MHz`**
+- **Hardware HEVC/H.265 Encoder (`V50HevcEncoder`):** 8-bit Main Profile only (`HAL_HVC_ENC_YUV_NV16`, `HAL_HVC_ENC_YUV_420ABC`). No 10-bit Main 10 silicon support.
+
+---
+
+## 2. Firmware Iteration Log & Debugging War Stories
+
+### Pre-Flash Validation: Stock Gyro (`EISCAL.TXT`)
+- Discovered stock factory gyro dump trigger (`EISCAL.TXT` on SD root).
+- Verified on unmodded camera: dumped `360,000`-byte `gyro.raw` (`15,000 × 24B` records: `int32 gx, gy, gz, rsv; uint32 seq, pad`).
+
+### `TJT12052018_L1` — First Custom Firmware & 12-Bit RAW Capture
+- Verified `SPHOST.BRN` has no cryptographic signature — only a 32-bit little-endian additive zero-sum checksum balanced at offset `0x1FC` (`hal_flash_chksum.c` @ `0x4063c25c`).
+- Hooked Video Preview Shutter (`0x400325D0`) to invoke internal shell command `cmdPrvRaw` (`0x404013C8`) with `("2", "1", "2")`.
+- **Result:** Flashed cleanly, displayed `TJT12052018_L1`, wrote `LAB_META.TXT` and two distinct `9,789,632`-byte `4320×2416` 12-bit Bayer RAW frames (`Sen0-00000.RAW`, `Sen0-00001.RAW`).
+- **Codec Reversal:** Disassembled `read_rawabc` (`0x403c8af0`) to reverse-engineer iCatch's hardware **V50 RAW-ABC** 6-bit BTC compression (60 bytes per 16×4 RGGB macroblock, 16-byte aligned 4-row stripes) and wrote vectorized decoder [tools/decode_v50_raw.py](../tools/decode_v50_raw.py).
+
+### `TJT12052018_L2` — First C Firmware Injection & The ThreadX NEON Freeze Post-Mortem
+- Built custom freestanding C firmware ([firmware/src/lab_v2.c](../firmware/src/lab_v2.c)) + deterministic Python ELF32 ARM32 static linker ([tools/build_lab_v2.py](../tools/build_lab_v2.py)) targeting verified dead `.text` cave `0x40026200..0x40026C08` (2,568 bytes, 0 incoming `BL`s) and dead TestBench BSS `0x40902A48..0x40902A90` (72 bytes).
+- **Bug:** Camera flashed and booted cleanly, then **froze immediately on pressing Record** (recoverable via battery pull).
+- **Forensics:** Inspecting the SD card revealed two **0-byte** files (`LAB_000.RVD` and `LAB_001.RVD`). This proved `lab_on_shutter` ran 100% cleanly and `lab_on_raw_frame` opened the `.RVD` file on `thrSaveRaw` — then crashed **8 instructions later** at `0x4002689c`:
+  ```arm
+  0x4002689c: vld1.64 {d16, d17}, [r2]
+  0x400268a4: vst1.8  {d16, d17}, [r2]!
+  ```
+  `clang -mcpu=cortex-a7` had auto-vectorized the 22-byte header string copy into NEON instructions. On ThreadX, `thrSaveRaw` is created without VFP/NEON context enabled, triggering an unhandled Undefined Instruction exception.
+- **Fix:** Added `-mfloat-abi=soft -mfpu=none -mno-unaligned-access`, removed unnecessary `__attribute__((packed))` on naturally aligned structs, switched `FN_FS_OPEN` flag `4 → 0x24` (matching stock `fsSimpleWrite`), and added an automated Capstone build gate asserting **0 `v*` (NEON/VFP) instructions** in the cave.
+
+### `TJT12052018_L3` — First Continuous RAW Video Stream (39.2 MB/s)
+- Zero crashes. Streamed 4 complete 20-frame `.RVD` takes with monotonic ms timestamps and live 3-axis ICG-20660 gyro per frame:
+  - **4K30 (`LAB_000.RVD`):** `4320×2416` 12-bit RAW-ABC (`9,789,632 B/frame`), **`4.20 fps`** (`238.2 ms` avg), **`39.2 MB/s`**.
+  - **1080P60 (`LAB_002.RVD`):** `2160×1216` uncompressed 8-bit RGGB (`2,626,560 B/frame`), **`14.72 fps`** (`67.9 ms` avg), **`36.9 MB/s`**.
+- **Bug Spotted:** `AE=0` locked exposure completely flat (`ExpIdx=112, AgcIdx=3`), but manual `EXP=144` / `STEP_AT=10` didn't change sensor registers.
+- **Root Cause:** `0x401D6520` turned out to be `appStillCapExpAgcSet` (still photo capture only, writing pending fields `+0x1C/+0x1E`). The real live preview/video exposure setter is **`0x401D6660`** (`appPreviewExpAgcSet` → `sp5kPreviewExpAgcSet` @ `0x40442618` → `sensorExpAgcSet` @ `0x40566338`).
+
+### `TJT12052018_L4` — Verified Direct Manual Shutter & ISO (4.20× Linear Step)
+- Switched `FN_PV_EXP_AGC_SET` from `0x401D6520` → **`0x401D6660`**.
+- Captured `LAB_000.RVD` (`4320×2416` 12-bit RAW, `AE=0`, `EXP=144` [1.95 ms] → `STEP_AT=10` → `EXP2=112` [7.81 ms], `ISO=16` [ISO 200]):
+  - Frames `0–9`: `ExpIdx=144`, `AgcIdx=64`, `Mean12b = 248.3 DN` (`±0.08%`), `CenterG = 662.8 DN` (`±0.05%`).
+  - Frame `10`: `flags=1` step commanded (`144 → 112`).
+  - Frames `11–12`: `ExpIdx=112` registered; pixels still at `248.2 DN` (**exact 2-frame MN34110 rolling-shutter pipeline latency**).
+  - Frames `13–19`: `Mean12b = 1043.8 DN` (`±0.05%`), `CenterG = 2800.9 DN` — **`4.20×` full-frame / `4.23×` center-green linear RAW jump** at fixed ISO 200!
+  - Sustained rate: `4.12 fps` (`242.8 ms` avg, `38.4 MB/s`).
+
+### `TJT12052018_L5` — On-Camera SDIO & DDR3 Hardware Diagnostic
+- Benchmarked user's 64 GB ExFAT microSD card on macOS: **`77.3 MB/s`** (`64 MB` in `0.87 s`).
+- Added `BENCH=1` mode writing `D:\LAB_SD.BIN`:
+  - `halPllSdClkGet()` (`0x405F9A40`): **`99,000 KHz` (`99.00 MHz`)**
+  - Active UHS mode (`sdCard0[0x70]` @ `0x40A5A548`): **`5` (`SDR50`)**
+  - Supported speed mask (`sdCard0[0x6F]`): **`0x7F`** (all UHS-I modes including `SDR104`!)
+  - 1.8V I/O rail switch (`0x10000119`): **`0x01`** (1.8V UHS-I already active!)
+  - Pad control (`0x100003C0`): `0x00111011`
+  - Free DDR3 RAM (`osMemAlloc` 8 MB blocks): **`192 MB`** (capped by our 24-block probe)
+  - 32 MB sequential writes: **`39.22 MB/s`** (`4×8 MB`, `816 ms`), **`38.19 MB/s`** (`16×2 MB`, `838 ms`).
+
+### `TJT12052018_L6` — Breaking AKASO's Hardcoded 100 MHz Cap (`0x40001488`)
+- Traced `sp5kDiskCfgSet(3, 2, 0x40001488)` to AKASO's SD speed callback (`0x40001488`), which hardcoded **`0x64`** (`100 MHz`) at `0x40001518` (`0x6440`), `0x4000154C` (`0x6480`), and `0x40001554` (`0x6400`), forcing `sdSpeedModeCheck` (`0x405A2AD8`) to downgrade all SDR104 cards to SDR50.
+- Patched all 3 instructions to **`0xD0C0`** (`208 MHz` SDR104 + max `3` pad drive `16 mA CLK / 8 mA CMD+DAT`).
+- **Result:** Camera successfully negotiated **`sd_mode = 6` (`SDR104`)** (`40.66 MB/s`), but `reduceSdClk` (`0x4059ED74`) dropped `198 MHz → 99 MHz` in one jump on the first write error, skipping intermediate frequencies.
+
+### `TJT12052018_L7` — 64-Point CMD19 Phase-Tuning Frequency Sweep
+- Swept all 6 exact V50 PLL divider steps (`118.80`, `129.60`, `148.50`, `162.00`, `180.75`, `198.00 MHz`) with live 64-point CMD19 tuning (`0x4059DF40`).
+- **Result:** **Every single frequency up to `198.00 MHz` PASSED CMD19 read tuning!** Writing 64 MB at `198.00 MHz` triggered a write CRC fallback to `99.00 MHz`.
+
+### `TJT12052018_L8` & `TJT12052018_L9` — Real Write Sweeps & TX Clock-Phase Invert Breakthrough
+- Discovered undocumented V50 **SD TX clock-phase invert HAL function** at **`0x4063FCE0`** (writes `0x40` to `0x100040AC`; stock boot state `0x100040AC = 0x00`, RX latch `0x100040AD = 0xA2`).
+- Ran real **16 MB (`2×8 MB`) sequential writes** at every PLL step both with `TX_INV=0` (`L8`) and `TX_INV=1` (`L9`):
+
+| PLL Step | Parent Divider | `L8` (`TX=0x00`) | `L9` (`TX=0x40`) | Gain | Status (`L9`) |
+| :---: | :---: | :---: | :---: | :---: | :--- |
+| Stock `99.00 MHz` | `594 / 6` | `39.22 MB/s` | — | baseline | Stock SDR50 cap |
+| `118.80 MHz` | `594 / 5` | `46.11 MB/s` | **`46.78 MB/s`** | +19.3% | **LOCKED (0 CRC err)** |
+| **`129.60 MHz`** | **`648 / 5`** | `41.03 MB/s` | **`49.54 MB/s`** | **+26.3%** | **PEAK · LOCKED (0 CRC err)** |
+| `148.50 MHz` | `594 / 4` | `3.42 MB/s` | `3.60 MB/s` | — | PCB resonance notch → dropped to 99 MHz |
+| `162.00 MHz` | `648 / 4` | `12.53 MB/s` | `33.97 MB/s` | +2.71× | LOCKED (minor TX retries) |
+| `180.75 MHz` | `723 / 4` | `10.44 MB/s` | `38.10 MB/s` | +3.65× | LOCKED (minor TX retries) |
+| `198.00 MHz` | `594 / 3` | `41.34 MB/s` | `39.51 MB/s` | — | LOCKED (minor TX retries) |
+
+- **Significance:** **`49.54 MB/s`** sustained (`0 CRC errors`) at `129.60 MHz` + `TX_INV=1` exceeds the **`46.6 MB/s`** data rate of **1920×1080 @ 24 fps 12-bit RAW-ABC** (`1.94 MB/frame`) — enabling **unlimited-length 1080p24 12-bit Bayer RAW video** with zero hardware modification!
+
+---
+
+## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)
+- **Built-In Multi-Threaded Hardware-DMA Async Ring Buffer:** `cmdPrvRaw("1", ...)` (`0x40401F80`) invokes `saveRawInit` (`0x404FBEB0`), allocating up to **4 × 32 MB (`128 MB`)** contiguous DDR3 ring buffers (`0x2000000` each) and spawning dedicated DMA producer (`savePrvFrmSaveFrmTask_Sen0` using hardware DMA `0x40601448`) and SD writer (`savePrvFrmSaveFileTask_Sen0`) threads.
+- **Sensor RAW Format Codes (`0x404FB170`):** `0x300` = 12-bit V50 RAW-ABC (`0.9375 B/px`), `0x301` = 8-bit Bayer (`1.0 B/px`), `0x302` = packed 10-bit (`1.25 B/px`), `0x303` = packed 12-bit (`1.5 B/px`), `0x304` = 16-bit (`2.0 B/px`).
+
+---
+
+## 4. Hand-Soldered PCB Mod Blueprint (Targeting `65–75 MB/s` @ `198 MHz`)
+`L8`/`L9` proved the V50 SoC & 1.8V rail already lock `198.00 MHz` SDR104 cleanly on reads, while TX writes suffer signal-integrity degradation above `130 MHz` (with a sharp resonance notch at `148.5 MHz`). To stabilize `162–198 MHz` for `65–75 MB/s` (enough for 1080p30/4K higher-FPS RAW):
+1. **Local `VDD_SD` Bulk + HF Decoupling:** Solder **`10 µF` + `0.1 µF` X5R/X7R MLCC** directly across microSD **Pin 4 (`VDD`)** and **Pin 6 (`VSS`)** to eliminate 300–400 mA NAND write droop.
+2. **Low-Capacitance ESD Protection:** Remove/bypass high-capacitance (`5–15 pF`) ESD TVS diodes on `CLK / CMD / DAT0–3` (or swap to `<0.5 pF` parts like `TPD4E05U06` / `PESD5V0U1UL`).
+3. **Series Damping Resistors:** Replace oversized (`33–100 Ω`) EMI resistors on `DAT0–3`/`CMD` with **`0–10 Ω`** and on `CLK` with **`15–22 Ω`** to damp reflections at 150–198 MHz.
+4. **Verification:** Re-run `TJT12052018_L9` (`BENCH=1`) immediately after soldering to measure the exact before/after jump across `148.5 / 162.0 / 180.8 / 198.0 MHz`.
