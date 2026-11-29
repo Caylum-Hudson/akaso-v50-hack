@@ -16,6 +16,7 @@
 /* ---- Verified V6_181205 (TJT12052018_V6) firmware addresses ---- */
 #define FN_FS_OPEN          ((uint32_t (*)(const char *, uint32_t))0x405C1FB0)
 #define FN_FS_READ          ((uint32_t (*)(uint32_t, void *, uint32_t))0x405C2004)
+#define FN_FS_SEEK64        ((uint32_t (*)(uint32_t, uint64_t, uint32_t))0x405C2070)
 #define FN_FS_WRITE         ((uint32_t (*)(uint32_t, const void *, uint32_t))0x405C232C)
 #define FN_FS_CLOSE         ((uint32_t (*)(uint32_t))0x405C1F38)
 #define FN_FS_SIMPLE_WRITE  ((uint32_t (*)(const char *, const void *, uint32_t))0x405C238C)
@@ -31,6 +32,10 @@
 #define FN_SD_CLK_GET       ((uint32_t (*)(void))0x405F9A40)
 #define FN_SD_CLK_SET       ((uint32_t (*)(uint32_t))0x405FA824)
 #define FN_SD_CMD19_TUNE    ((uint32_t (*)(volatile void *))0x4059DF40)
+#define FN_SD_CMD19_ONE     ((uint32_t (*)(volatile void *, uint32_t))0x405A4414)
+#define FN_SD_LOCK          ((void (*)(uint32_t))0x405AAF0C)
+#define FN_SD_TO_GET        ((uint32_t (*)(void))0x4063BEE4)
+#define FN_SD_TO_SET        ((void (*)(uint32_t))0x4063BEC8)
 #define FN_SD_TX_INV        ((void (*)(uint32_t))0x4063FCE0)
 #define FN_SD_DRV_SET       ((void (*)(uint32_t))0x4063EBCC)
 #define FN_SD_PHASE_SET     ((void (*)(uint32_t))0x4063FCCC)
@@ -169,15 +174,76 @@ static void parse_config(const char *buf, uint32_t len, volatile LabState *st) {
     if (st->req_frames > 999) st->req_frames = 999;
 }
 
-static uint32_t bench_write_mb(void *buf, uint32_t mb) {
+static uint32_t bench_write_chunks(void *buf, uint32_t total_bytes, uint32_t chunk_bytes) {
     uint32_t tfd = FN_FS_OPEN("D:\\LAB_TST.BIN", 0x24);
     if (!tfd) return 0;
     uint32_t t0 = FN_OS_TIME_GET();
-    uint32_t chunks = mb >> 2; /* 4 MB chunks */
-    for (uint32_t k = 0; k < chunks; k++) FN_FS_WRITE(tfd, buf, 0x00400000);
+    uint32_t rem = total_bytes;
+    while (rem >= chunk_bytes) {
+        FN_FS_WRITE(tfd, buf, chunk_bytes);
+        rem -= chunk_bytes;
+    }
     uint32_t dt = FN_OS_TIME_GET() - t0;
     FN_FS_CLOSE(tfd);
     return dt;
+}
+
+/*
+ * Scan one 8x8 quadrant of 0x100040AD via CMD19 (0x405A4414):
+ *   quad bit1 = clk_rvs (bit3 of 0x40AD)
+ *   quad bit0 = pos_latch (bit4 of 0x40AD)
+ * Returns: (pass_count & 0xFF) | (best_reg << 8)
+ */
+static uint32_t scan_quadrant_cmd19(volatile uint8_t *sd, uint32_t quad) {
+    uint8_t pass[64];
+    uint32_t clk_rvs   = (quad >> 1) & 1;
+    uint32_t pos_latch = quad & 1;
+    uint32_t pass_cnt  = 0;
+
+    FN_SD_LOCK(1);
+    uint32_t old_to = FN_SD_TO_GET();
+    FN_SD_TO_SET(0x64);
+
+    for (uint32_t p = 0; p < 8; p++) {
+        for (uint32_t l = 0; l < 8; l++) {
+            uint32_t reg = (l << 5) | (pos_latch << 4) | (clk_rvs << 3) | p;
+            FN_SD_PHASE_SET(reg);
+            uint32_t ok = (FN_SD_CMD19_ONE(sd, 2) == 0) ? 1 : 0;
+            pass[(p << 3) | l] = (uint8_t)ok;
+            pass_cnt += ok;
+        }
+    }
+
+    FN_SD_TO_SET(old_to);
+    FN_SD_LOCK(0);
+
+    /* Find center of widest passing 2D eye (3x3 + 5x5 pass score) */
+    uint32_t best_score = 0, best_p = 0, best_l = 0;
+    for (uint32_t p = 0; p < 8; p++) {
+        for (uint32_t l = 0; l < 8; l++) {
+            if (!pass[(p << 3) | l]) continue;
+            uint32_t sc = 1;
+            for (int dp = -2; dp <= 2; dp++) {
+                int pp = (int)p + dp;
+                if (pp < 0 || pp > 7) continue;
+                for (int dl = -2; dl <= 2; dl++) {
+                    int ll = (int)l + dl;
+                    if (ll < 0 || ll > 7) continue;
+                    if (pass[(pp << 3) | ll]) {
+                        int d2 = dp * dp + dl * dl;
+                        sc += (d2 <= 1) ? 4 : (d2 <= 2) ? 2 : 1;
+                    }
+                }
+            }
+            if (sc > best_score) {
+                best_score = sc;
+                best_p = p;
+                best_l = l;
+            }
+        }
+    }
+    uint32_t best_reg = (best_l << 5) | (pos_latch << 4) | (clk_rvs << 3) | best_p;
+    return (pass_cnt & 0xFF) | (best_reg << 8);
 }
 
 /*
@@ -208,71 +274,191 @@ int lab_on_shutter(void) {
     parse_config(cfg_buf, n, st);
 
     if (st->bench_mode) {
-        /* Deep SDIO write-speed unlock sweep (L10):
-         *  rep[0..3]:   144.6 MHz (723/5) 16MB dt & clk_after for TX=0, TX=1
-         *  rep[4..19]:  198.0 MHz 4MB dt & clk_after for drv=0..3 x TX=0..1
-         *  rep[20..51]: 198.0 MHz 4MB dt & clk_after for all 16 phase taps (0..15)
-         *  rep[52..55]: best_drv, best_tx, best_phase_reg, best_32mb_dt
+        /*
+         * Deep SDIO Push-Harder Benchmark (LB -> D:\LAB_SD11.BIN, 96 x u32 = 384B):
+         *   [0..7]   : 144.6 MHz (723/5) TX=1 32MB chunk/overwrite breakdown:
+         *                [0,1] grow 4MB chunks, [2,3] grow 16MB chunks,
+         *                [4,5] pre-allocated overwrite 16MB chunks (0 FAT alloc!),
+         *                [6,7] grow 512KB chunks
+         *   [8..9]   : 0x100040AC/AD readback before & after write: (ac<<8)|ad
+         *   [10..13] : 144.6 MHz best 4-quadrant CMD19 eye -> pass|(reg<<8), dt_16mb, clk_aft, quad
+         *   [14..15] : 144.6 MHz 16MB dt for drv=1, drv=2 (TX=1)
+         *   [16..63] : 3 freqs (162.0, 180.75, 198.0 MHz) x 4 quadrants (Q0..Q3) = 12 x 4 u32:
+         *                [pass | (best_reg<<8) | (ac_aft<<16), dt_4mb, clk_aft, act_clk]
+         *   [64..79] : 162.0 MHz (best quad) drv=0..3 x tx=0..1 (8 x 2 u32: dt_4mb, clk_aft)
+         *   [80..87] : 180.75 MHz (best quad) drv=0..3, tx=1 (4 x 2 u32: dt_4mb, clk_aft)
+         *   [88..95] : Best >=160 MHz locked winner verify:
+         *                [win_clk, win_drv, win_tx, win_reg, dt_32mb_grow, clk_aft1, dt_32mb_over, clk_aft2]
          */
-        uint32_t rep[56];
+        uint32_t rep[96];
+        for (uint32_t i = 0; i < 96; i++) rep[i] = 0;
         volatile uint8_t *sd = PTR_SD_CARD0;
-        void *buf = FN_OS_MEM_ALLOC(0x00400000); /* 4 MB */
+        void *buf = FN_OS_MEM_ALLOC(0x01000000); /* 16 MB contiguous DDR3 */
         if (buf) {
-            /* 1. Untested 144.6 MHz (723/5) with TX=0 and TX=1 (16 MB each) */
-            for (uint32_t tx = 0; tx < 2; tx++) {
-                FN_SD_DRV_SET(3);
-                FN_SD_TX_INV(tx);
-                FN_SD_CLK_SET(146000);
-                FN_SD_CMD19_TUNE(sd);
-                rep[tx * 2]     = bench_write_mb(buf, 16);
-                rep[tx * 2 + 1] = FN_SD_CLK_GET();
+            /* ---- Section A: 144.6 MHz (723/5) ExFAT vs Overwrite & Chunk Breakdown ---- */
+            FN_SD_DRV_SET(3);
+            FN_SD_TX_INV(1);
+            FN_SD_CLK_SET(146000);
+            FN_SD_CMD19_TUNE(sd);
+            FN_SD_TX_INV(1);
+            rep[8] = ((uint32_t)(*(volatile uint8_t *)0x100040AC) << 8)
+                   | (uint32_t)(*(volatile uint8_t *)0x100040AD);
+
+            /* 32 MB grow in 4 MB chunks */
+            rep[0] = bench_write_chunks(buf, 0x02000000, 0x00400000);
+            rep[1] = FN_SD_CLK_GET();
+            rep[9] = ((uint32_t)(*(volatile uint8_t *)0x100040AC) << 8)
+                   | (uint32_t)(*(volatile uint8_t *)0x100040AD);
+
+            /* 32 MB grow in 16 MB chunks + immediate pre-allocated 32 MB overwrite */
+            uint32_t tfd = FN_FS_OPEN("D:\\LAB_TST.BIN", 0x24);
+            if (tfd) {
+                uint32_t t0 = FN_OS_TIME_GET();
+                FN_FS_WRITE(tfd, buf, 0x01000000);
+                FN_FS_WRITE(tfd, buf, 0x01000000);
+                rep[2] = FN_OS_TIME_GET() - t0;
+                rep[3] = FN_SD_CLK_GET();
+
+                /* Seek back to 0 and overwrite already-allocated 32 MB (0 FAT alloc!) */
+                FN_FS_SEEK64(tfd, 0, 0);
+                uint32_t t1 = FN_OS_TIME_GET();
+                FN_FS_WRITE(tfd, buf, 0x01000000);
+                FN_FS_WRITE(tfd, buf, 0x01000000);
+                rep[4] = FN_OS_TIME_GET() - t1;
+                rep[5] = FN_SD_CLK_GET();
+                FN_FS_CLOSE(tfd);
             }
 
-            /* 2. Drive strength (0..3) x TX_INV (0..1) at 198 MHz (4 MB each) */
-            uint32_t best_dt = 0xFFFFFFFF, best_drv = 3, best_tx = 0;
+            /* 32 MB grow in 512 KB chunks */
+            rep[6] = bench_write_chunks(buf, 0x02000000, 0x00080000);
+            rep[7] = FN_SD_CLK_GET();
+
+            /* 144.6 MHz best 4-quadrant eye check (find largest eye across Q0..Q3) */
+            uint32_t bq_cnt = 0, bq_info = 0, bq_idx = 0;
+            for (uint32_t q = 0; q < 4; q++) {
+                uint32_t info = scan_quadrant_cmd19(sd, q);
+                if ((info & 0xFF) > bq_cnt) { bq_cnt = info & 0xFF; bq_info = info; bq_idx = q; }
+            }
+            FN_SD_PHASE_SET((bq_info >> 8) & 0xFF);
+            FN_SD_TX_INV(1);
+            rep[10] = bq_info;
+            rep[11] = bench_write_chunks(buf, 0x01000000, 0x00400000);
+            rep[12] = FN_SD_CLK_GET();
+            rep[13] = bq_idx;
+
+            /* 144.6 MHz drv=1 and drv=2 test (16 MB each) */
+            for (uint32_t d = 1; d <= 2; d++) {
+                FN_SD_DRV_SET(d);
+                FN_SD_TX_INV(1);
+                FN_SD_CLK_SET(146000);
+                FN_SD_CMD19_TUNE(sd);
+                FN_SD_TX_INV(1);
+                rep[13 + d] = bench_write_chunks(buf, 0x01000000, 0x00400000);
+            }
+
+            /* ---- Section B: Full 256-Point 4-Quadrant Sweep at 162 / 180.75 / 198 MHz ---- */
+            uint32_t hi_khz[3] = { 164000, 182000, 200000 };
+            uint32_t best_q_reg[3] = { 0, 0, 0 };
+            uint32_t best_q_cnt[3] = { 0, 0, 0 };
+            uint32_t win_clk = 0, win_drv = 3, win_tx = 1, win_reg = 0, win_dt = 0xFFFFFFFF;
+
+            for (uint32_t fi = 0; fi < 3; fi++) {
+                for (uint32_t q = 0; q < 4; q++) {
+                    FN_SD_DRV_SET(3);
+                    FN_SD_TX_INV(1);
+                    uint32_t act = FN_SD_CLK_SET(hi_khz[fi]);
+                    uint32_t info = scan_quadrant_cmd19(sd, q);
+                    uint32_t pcnt = info & 0xFF;
+                    uint32_t reg  = (info >> 8) & 0xFF;
+                    if (pcnt > best_q_cnt[fi]) {
+                        best_q_cnt[fi] = pcnt;
+                        best_q_reg[fi] = reg;
+                    }
+                    uint32_t dt = 0, aft = 0, ac_aft = 0;
+                    if (pcnt > 0) {
+                        FN_SD_PHASE_SET(reg);
+                        FN_SD_TX_INV(1);
+                        dt = bench_write_chunks(buf, 0x00400000, 0x00400000);
+                        aft = FN_SD_CLK_GET();
+                        ac_aft = *(volatile uint8_t *)0x100040AC;
+                        if (aft == act && dt > 0 && (act > win_clk || (act == win_clk && dt < win_dt))) {
+                            win_clk = act; win_drv = 3; win_tx = 1; win_reg = reg; win_dt = dt;
+                        }
+                    }
+                    uint32_t idx = 16 + (fi * 4 + q) * 4;
+                    rep[idx]     = pcnt | (reg << 8) | (ac_aft << 16);
+                    rep[idx + 1] = dt;
+                    rep[idx + 2] = aft;
+                    rep[idx + 3] = act;
+                }
+            }
+
+            /* ---- Section C: Drive Strength Sweep at 162.0 MHz (drv 0..3 x tx 0..1) ---- */
             for (uint32_t drv = 0; drv < 4; drv++) {
                 for (uint32_t tx = 0; tx < 2; tx++) {
                     FN_SD_DRV_SET(drv);
                     FN_SD_TX_INV(tx);
-                    uint32_t act = FN_SD_CLK_SET(200000);
-                    FN_SD_CMD19_TUNE(sd);
-                    uint32_t dt = bench_write_mb(buf, 4);
+                    uint32_t act = FN_SD_CLK_SET(164000);
+                    if (best_q_cnt[0] > 0) FN_SD_PHASE_SET(best_q_reg[0]);
+                    else FN_SD_CMD19_TUNE(sd);
+                    FN_SD_TX_INV(tx);
+                    uint32_t dt = bench_write_chunks(buf, 0x00400000, 0x00400000);
                     uint32_t aft = FN_SD_CLK_GET();
-                    uint32_t idx = 4 + (drv * 2 + tx) * 2;
+                    uint32_t idx = 64 + (drv * 2 + tx) * 2;
                     rep[idx]     = dt;
                     rep[idx + 1] = aft;
-                    if (aft == act && dt > 0 && dt < best_dt) {
-                        best_dt = dt; best_drv = drv; best_tx = tx;
+                    if (aft == act && dt > 0 && (act > win_clk || (act == win_clk && dt < win_dt))) {
+                        win_clk = act; win_drv = drv; win_tx = tx; win_reg = best_q_reg[0]; win_dt = dt;
                     }
                 }
             }
 
-            /* 3. Sweep all 16 phase taps (0..15 = 0..+7, -8..-1) at 198 MHz */
-            FN_SD_DRV_SET(best_drv);
-            FN_SD_TX_INV(best_tx);
-            uint32_t best_p_dt = 0xFFFFFFFF, best_reg = 0;
-            for (uint32_t ph = 0; ph < 16; ph++) {
-                uint32_t act = FN_SD_CLK_SET(200000);
-                FN_SD_CMD19_TUNE(sd);
-                uint32_t base_latch = (*(volatile uint8_t *)0x100040AD) & 0xF0;
-                uint32_t regv = base_latch | ph;
-                FN_SD_PHASE_SET(regv);
-                uint32_t dt = bench_write_mb(buf, 4);
+            /* ---- Section D: Drive Strength Sweep at 180.75 MHz (drv 0..3, tx=1) ---- */
+            for (uint32_t drv = 0; drv < 4; drv++) {
+                FN_SD_DRV_SET(drv);
+                FN_SD_TX_INV(1);
+                uint32_t act = FN_SD_CLK_SET(182000);
+                if (best_q_cnt[1] > 0) FN_SD_PHASE_SET(best_q_reg[1]);
+                else FN_SD_CMD19_TUNE(sd);
+                FN_SD_TX_INV(1);
+                uint32_t dt = bench_write_chunks(buf, 0x00400000, 0x00400000);
                 uint32_t aft = FN_SD_CLK_GET();
-                rep[20 + ph * 2]     = dt;
-                rep[20 + ph * 2 + 1] = aft;
-                if (aft == act && dt > 0 && dt < best_p_dt) {
-                    best_p_dt = dt; best_reg = regv;
+                uint32_t idx = 80 + drv * 2;
+                rep[idx]     = dt;
+                rep[idx + 1] = aft;
+                if (aft == act && dt > 0 && (act > win_clk || (act == win_clk && dt < win_dt))) {
+                    win_clk = act; win_drv = drv; win_tx = 1; win_reg = best_q_reg[1]; win_dt = dt;
                 }
             }
 
-            /* 4. Verify 32 MB sustained write at winning 198 MHz config */
-            FN_SD_CLK_SET(200000);
-            if (best_reg) FN_SD_PHASE_SET(best_reg);
-            rep[52] = best_drv;
-            rep[53] = best_tx;
-            rep[54] = best_reg;
-            rep[55] = bench_write_mb(buf, 32);
+            /* ---- Section E: Auto-Verify 32 MB Grow + 32 MB Overwrite on Winning >=160 MHz ---- */
+            rep[88] = win_clk;
+            rep[89] = win_drv;
+            rep[90] = win_tx;
+            rep[91] = win_reg;
+            if (win_clk >= 160000) {
+                FN_SD_DRV_SET(win_drv);
+                FN_SD_TX_INV(win_tx);
+                FN_SD_CLK_SET(win_clk + 2000);
+                FN_SD_PHASE_SET(win_reg);
+                FN_SD_TX_INV(win_tx);
+                uint32_t wfd = FN_FS_OPEN("D:\\LAB_TST.BIN", 0x24);
+                if (wfd) {
+                    uint32_t t0 = FN_OS_TIME_GET();
+                    FN_FS_WRITE(wfd, buf, 0x01000000);
+                    FN_FS_WRITE(wfd, buf, 0x01000000);
+                    rep[92] = FN_OS_TIME_GET() - t0;
+                    rep[93] = FN_SD_CLK_GET();
+                    FN_FS_SEEK64(wfd, 0, 0);
+                    uint32_t t1 = FN_OS_TIME_GET();
+                    FN_FS_WRITE(wfd, buf, 0x01000000);
+                    FN_FS_WRITE(wfd, buf, 0x01000000);
+                    rep[94] = FN_OS_TIME_GET() - t1;
+                    rep[95] = FN_SD_CLK_GET();
+                    FN_FS_CLOSE(wfd);
+                }
+            }
+
             FN_OS_MEM_FREE(buf);
         }
 
@@ -281,7 +467,7 @@ int lab_on_shutter(void) {
         FN_SD_TX_INV(0);
         FN_SD_CLK_SET(100000);
         FN_SD_CMD19_TUNE(sd);
-        FN_FS_SIMPLE_WRITE("D:\\LAB_SD10.BIN", rep, sizeof(rep));
+        FN_FS_SIMPLE_WRITE("D:\\LAB_SD11.BIN", rep, sizeof(rep));
         return 1;
     }
 
@@ -360,7 +546,7 @@ uint32_t lab_on_raw_frame(const char *path, const void *buf, uint32_t size) {
             uint32_t *p = (uint32_t *)&fhdr;
             for (int k = 0; k < 16; k++) p[k] = 0;
             copy_bytes(fhdr.magic, "V50LAB02", 8);
-            copy_bytes(fhdr.build, "TJT12052018_LA", 14);
+            copy_bytes(fhdr.build, "TJT12052018_LB", 14);
             fhdr.req_frames  = st->req_frames;
             fhdr.ae_mode     = st->ae_mode;
             fhdr.exp1        = st->exp1;
