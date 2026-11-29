@@ -32,8 +32,8 @@ VA_SD_CAP_1 = 0x40001518  # movweq r0, #0x6440 -> movweq r0, #0xd0c0 (208 MHz SD
 VA_SD_CAP_2 = 0x4000154C  # movw   r3, #0x6480 -> movw   r3, #0xd0c0
 VA_SD_CAP_3 = 0x40001554  # moveq  r0, #0x6400 -> movweq r0, #0xd0c0
 
-VA_CAVE_START = 0x40026200
-VA_CAVE_END = 0x40026C08  # 2,568 bytes verified 0 incoming BLs
+VA_CAVE_START = 0x403C3900
+VA_CAVE_END = 0x403C52A0  # 6,560 bytes verified 0 incoming B/BLs (unreachable UART cmd_sd shell handlers)
 
 
 def enc_b(pc, target, link=False, cond=0xE):
@@ -246,7 +246,7 @@ def main():
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_3))[0] == 0x03A00B19  # moveq r0, #0x6400
 
     # Apply patches
-    brn[va_to_brn(VA_VERSION_STR):va_to_brn(VA_VERSION_STR) + 15] = b"TJT12052018_L9\x00"
+    brn[va_to_brn(VA_VERSION_STR):va_to_brn(VA_VERSION_STR) + 15] = b"TJT12052018_LA\x00"
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_SHUTTER), enc_b(VA_HOOK_SHUTTER, tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_FRAME), enc_b(VA_HOOK_FRAME, va_on_frame, link=True))
     # Unlock full UHS-I SDR104 (208 MHz = 0xD0) + max pad driving strength (3 = 0xC0: 16mA CLK / 8mA CMD+DAT)
@@ -270,7 +270,7 @@ def main():
         f.write(brn)
 
     print(f"\nBuilt {OUT_BRN} ({len(brn)} bytes)")
-    print(f"  Version         : TJT12052018_L9")
+    print(f"  Version         : TJT12052018_LA")
     print(f"  SD Speed Unlock : 0xD0C0 (208 MHz SDR104 + max 16mA/8mA drive + CMD19 auto-tune)")
     print(f"  Checksum @ 0x1FC: 0x{new_chk:08x} (verified whole-file u32 sum = 0x{final_sum:08x})")
 

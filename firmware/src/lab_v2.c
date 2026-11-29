@@ -32,9 +32,8 @@
 #define FN_SD_CLK_SET       ((uint32_t (*)(uint32_t))0x405FA824)
 #define FN_SD_CMD19_TUNE    ((uint32_t (*)(volatile void *))0x4059DF40)
 #define FN_SD_TX_INV        ((void (*)(uint32_t))0x4063FCE0)
-#define FN_PLL0_GET         ((uint32_t (*)(void))0x405F8E7C)
-#define FN_PLL1_GET         ((uint32_t (*)(void))0x405F8EF0)
-#define FN_PLL2_GET         ((uint32_t (*)(void))0x405F8F64)
+#define FN_SD_DRV_SET       ((void (*)(uint32_t))0x4063EBCC)
+#define FN_SD_PHASE_SET     ((void (*)(uint32_t))0x4063FCCC)
 #define FN_OS_MEM_ALLOC     ((void *(*)(uint32_t))0x4066AB88)
 #define FN_OS_MEM_FREE      ((void (*)(void *))0x4066AC4C)
 
@@ -170,6 +169,17 @@ static void parse_config(const char *buf, uint32_t len, volatile LabState *st) {
     if (st->req_frames > 999) st->req_frames = 999;
 }
 
+static uint32_t bench_write_mb(void *buf, uint32_t mb) {
+    uint32_t tfd = FN_FS_OPEN("D:\\LAB_TST.BIN", 0x24);
+    if (!tfd) return 0;
+    uint32_t t0 = FN_OS_TIME_GET();
+    uint32_t chunks = mb >> 2; /* 4 MB chunks */
+    for (uint32_t k = 0; k < chunks; k++) FN_FS_WRITE(tfd, buf, 0x00400000);
+    uint32_t dt = FN_OS_TIME_GET() - t0;
+    FN_FS_CLOSE(tfd);
+    return dt;
+}
+
 /*
  * Hook A entry (called from 0x400325d0 Video PV Shutter press).
  * Returns 0 -> fall through to normal H.264/H.265 video recording.
@@ -198,45 +208,80 @@ int lab_on_shutter(void) {
     parse_config(cfg_buf, n, st);
 
     if (st->bench_mode) {
-        uint32_t rep[24];
+        /* Deep SDIO write-speed unlock sweep (L10):
+         *  rep[0..3]:   144.6 MHz (723/5) 16MB dt & clk_after for TX=0, TX=1
+         *  rep[4..19]:  198.0 MHz 4MB dt & clk_after for drv=0..3 x TX=0..1
+         *  rep[20..51]: 198.0 MHz 4MB dt & clk_after for all 16 phase taps (0..15)
+         *  rep[52..55]: best_drv, best_tx, best_phase_reg, best_32mb_dt
+         */
+        uint32_t rep[56];
         volatile uint8_t *sd = PTR_SD_CARD0;
-        rep[0] = FN_SD_CLK_GET();
-        rep[1] = sd[0x70];
-        rep[2] = *(volatile uint8_t *)0x100040AC; /* TX phase reg before */
-        rep[3] = *(volatile uint8_t *)0x100040AD; /* RX latch/phase reg before */
-        rep[4] = FN_PLL0_GET();
-        rep[5] = *(volatile uint8_t *)0x10000119;
+        void *buf = FN_OS_MEM_ALLOC(0x00400000); /* 4 MB */
+        if (buf) {
+            /* 1. Untested 144.6 MHz (723/5) with TX=0 and TX=1 (16 MB each) */
+            for (uint32_t tx = 0; tx < 2; tx++) {
+                FN_SD_DRV_SET(3);
+                FN_SD_TX_INV(tx);
+                FN_SD_CLK_SET(146000);
+                FN_SD_CMD19_TUNE(sd);
+                rep[tx * 2]     = bench_write_mb(buf, 16);
+                rep[tx * 2 + 1] = FN_SD_CLK_GET();
+            }
 
-        /* Enable SD TX clock-phase invert (0x100040AC = 0x40) and sweep all 6 SDR104 steps! */
-        FN_SD_TX_INV(1);
-        static const uint32_t targets[6] = { 120000, 132000, 150000, 165000, 182000, 200000 };
-        void *buf = FN_OS_MEM_ALLOC(0x00800000);
-        for (int i = 0; i < 6; i++) {
-            uint32_t act = FN_SD_CLK_SET(targets[i]);
-            FN_SD_CMD19_TUNE(sd);
-            uint32_t dt = 0;
-            if (buf) {
-                uint32_t tfd = FN_FS_OPEN("D:\\LAB_TST.BIN", 0x24);
-                if (tfd) {
-                    uint32_t t0 = FN_OS_TIME_GET();
-                    FN_FS_WRITE(tfd, buf, 0x00800000);
-                    FN_FS_WRITE(tfd, buf, 0x00800000);
-                    dt = FN_OS_TIME_GET() - t0;
-                    FN_FS_CLOSE(tfd);
+            /* 2. Drive strength (0..3) x TX_INV (0..1) at 198 MHz (4 MB each) */
+            uint32_t best_dt = 0xFFFFFFFF, best_drv = 3, best_tx = 0;
+            for (uint32_t drv = 0; drv < 4; drv++) {
+                for (uint32_t tx = 0; tx < 2; tx++) {
+                    FN_SD_DRV_SET(drv);
+                    FN_SD_TX_INV(tx);
+                    uint32_t act = FN_SD_CLK_SET(200000);
+                    FN_SD_CMD19_TUNE(sd);
+                    uint32_t dt = bench_write_mb(buf, 4);
+                    uint32_t aft = FN_SD_CLK_GET();
+                    uint32_t idx = 4 + (drv * 2 + tx) * 2;
+                    rep[idx]     = dt;
+                    rep[idx + 1] = aft;
+                    if (aft == act && dt > 0 && dt < best_dt) {
+                        best_dt = dt; best_drv = drv; best_tx = tx;
+                    }
                 }
             }
-            uint32_t aft = FN_SD_CLK_GET();
-            rep[6 + i * 3]     = act;
-            rep[6 + i * 3 + 1] = dt;
-            rep[6 + i * 3 + 2] = aft;
-        }
-        if (buf) FN_OS_MEM_FREE(buf);
 
-        /* Restore normal TX phase + safe 99 MHz before saving LAB_SD.BIN */
+            /* 3. Sweep all 16 phase taps (0..15 = 0..+7, -8..-1) at 198 MHz */
+            FN_SD_DRV_SET(best_drv);
+            FN_SD_TX_INV(best_tx);
+            uint32_t best_p_dt = 0xFFFFFFFF, best_reg = 0;
+            for (uint32_t ph = 0; ph < 16; ph++) {
+                uint32_t act = FN_SD_CLK_SET(200000);
+                FN_SD_CMD19_TUNE(sd);
+                uint32_t base_latch = (*(volatile uint8_t *)0x100040AD) & 0xF0;
+                uint32_t regv = base_latch | ph;
+                FN_SD_PHASE_SET(regv);
+                uint32_t dt = bench_write_mb(buf, 4);
+                uint32_t aft = FN_SD_CLK_GET();
+                rep[20 + ph * 2]     = dt;
+                rep[20 + ph * 2 + 1] = aft;
+                if (aft == act && dt > 0 && dt < best_p_dt) {
+                    best_p_dt = dt; best_reg = regv;
+                }
+            }
+
+            /* 4. Verify 32 MB sustained write at winning 198 MHz config */
+            FN_SD_CLK_SET(200000);
+            if (best_reg) FN_SD_PHASE_SET(best_reg);
+            rep[52] = best_drv;
+            rep[53] = best_tx;
+            rep[54] = best_reg;
+            rep[55] = bench_write_mb(buf, 32);
+            FN_OS_MEM_FREE(buf);
+        }
+
+        /* Restore safe 99 MHz before saving report */
+        FN_SD_DRV_SET(3);
         FN_SD_TX_INV(0);
         FN_SD_CLK_SET(100000);
         FN_SD_CMD19_TUNE(sd);
-        FN_FS_SIMPLE_WRITE("D:\\LAB_SD.BIN", rep, sizeof(rep));
+        FN_FS_SIMPLE_WRITE("D:\\LAB_SD10.BIN", rep, sizeof(rep));
         return 1;
     }
 
@@ -315,7 +360,7 @@ uint32_t lab_on_raw_frame(const char *path, const void *buf, uint32_t size) {
             uint32_t *p = (uint32_t *)&fhdr;
             for (int k = 0; k < 16; k++) p[k] = 0;
             copy_bytes(fhdr.magic, "V50LAB02", 8);
-            copy_bytes(fhdr.build, "TJT12052018_L9", 14);
+            copy_bytes(fhdr.build, "TJT12052018_LA", 14);
             fhdr.req_frames  = st->req_frames;
             fhdr.ae_mode     = st->ae_mode;
             fhdr.exp1        = st->exp1;
