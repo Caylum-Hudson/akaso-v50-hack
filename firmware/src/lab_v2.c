@@ -366,6 +366,22 @@ int lab_on_shutter(void) {
                 }
             }
 
+            /* 2b. Q3 (clk_rvs=1, pos_latch=1) at 198 MHz drv=3 tx=0 (4 taps x 16 MB -> rep[72..79]) */
+            uint32_t q3_taps[4] = { 0x99, 0x9A, 0x9B, 0xBA };
+            for (uint32_t qi = 0; qi < 4; qi++) {
+                sd_force_1x_clk(sd, 200000, 3, 0);
+                FN_SD_PHASE_SET(q3_taps[qi]);
+                uint32_t dt = bench_write_chunks(buf, 0x01000000, 0x00800000);
+                uint32_t st_aft = sd_pack_clk_state(sd);
+                rep[72 + qi * 2]     = dt;
+                rep[72 + qi * 2 + 1] = st_aft;
+                if ((st_aft >> 24) == 7 && (st_aft & 0x00FFFFFF) == act198 && dt > 0 && dt < best_dt16) {
+                    best_dt16 = dt;
+                    win_reg = q3_taps[qi];
+                    win_pin = 0x003FFC00;
+                }
+            }
+
             /* 3. 64 MB Continuous Sustained Write at Winning 198 MHz Config */
             rep[32] = win_reg;
             rep[33] = win_pin;
@@ -375,6 +391,21 @@ int lab_on_shutter(void) {
             FN_SD_PHASE_SET(win_reg);
             rep[34] = bench_write_chunks(buf, 0x04000000, 0x00800000); /* 64 MB (8x8 MB) */
             rep[35] = sd_pack_clk_state(sd);
+
+            /* Snapshot peripheral clock muxes (0x10000080..9F), PLL2 regs (0x10000340..47),
+             * sdWrite stats (0x40A5A4A8), and SDIO ctrl regs (0x10004080..8F, A0..AF) while at 198 MHz! */
+            volatile uint32_t *mux = (volatile uint32_t *)0x10000080;
+            for (uint32_t m = 0; m < 8; m++) rep[48 + m] = mux[m];
+            rep[56] = *(volatile uint32_t *)0x10000340;
+            rep[57] = *(volatile uint32_t *)0x10000344;
+            volatile uint32_t *sdst = (volatile uint32_t *)0x40A5A4A8;
+            rep[58] = sdst[4];   /* +0x10 */
+            rep[59] = sdst[5];   /* +0x14 */
+            rep[60] = sdst[93];  /* +0x174 last >=256KB write dt */
+            rep[61] = sdst[94];  /* +0x178 last KB/s */
+            volatile uint32_t *sdio = (volatile uint32_t *)0x10004080;
+            for (uint32_t k = 0; k < 4; k++) rep[64 + k] = sdio[k];       /* 0x10004080..8F */
+            for (uint32_t k = 0; k < 4; k++) rep[68 + k] = sdio[8 + k];   /* 0x100040A0..AF */
 
             /* 4. TRUE 32 MB Bit-Exact PRNG Write + RAM WIPE + Readback Verify (dma=2048!) */
             sd_force_1x_clk(sd, 200000, 3, 0);
