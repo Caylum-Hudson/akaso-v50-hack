@@ -1,4 +1,4 @@
-# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LG`)
+# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LH`)
 
 Detailed chronological engineering notebook capturing every discovery, firmware address, hardware register, bug post-mortem, and benchmark dataset for future writeups and video breakdowns.
 
@@ -158,6 +158,11 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - **Phase / Drive:** **`Q2` (`clk_rvs=1`, `0x100040AD = 0xC9` or `0xAA`), `drv=3` (`16 mA CLK / 8 mA DAT`), `TX=0`**
   - **DMA / Protocol / FS:** `sdDmaMaxSectors = 2048` (exact 20-bit HW register max `0x10004190`), `CMD23 = 1`, `dcacheClean(32 MB) = 1 ms`, ExFAT overhead `< 1%`
   - **Verified Bit-Exact Throughput:** **`64.78 MB/s` peak (16 MB)** · **`64.26 MB/s` (32 MB, `0 / 268M` bit errors)** · **`63.30 MB/s` (64 MB continuous)** · **`89.64 MB/s` readback** — **`+65.2%` over stock `39.22 MB/s`**, **`88%`** of the card's 198 MHz theoretical ceiling, with **zero soldering**, comfortably exceeding **1080p @ 30 fps 12-bit RAW-ABC (`58.3 MB/s`)**!
+
+### `TJT12052018_LH` — Glitchless Live `PLL2` VCO Nudge (`200.25 → 211.50 MHz`!), `CMD6` 33–100 Ω, `CMD20`, `128 MB` Sustained
+- **`CMD6` Full Capability Decode (`00 fa 80 01 80 01 80 0f 80 0f c0 01 80 1f 00 30`):** Card supports all 4 current limits (`200–800 mA`, already at **`800 mA`** max) and all 4 driver strengths (Type B `50 Ω`, Type A `33 Ω`, Type C `66 Ω`, Type D `100 Ω`). All 4 stayed 100% locked at `198 MHz` (`60.4–62.6 MB/s` over 32 MB).
+- **`CMD20` (`0x405A3604`, V30 `START_RECORDING`):** Returned `0` (success); **128 MB continuous sustained write** at `198 MHz` hit **`62.50 MB/s`** (`2,048 ms`, **0 drops**, 0 thermal/SLC throttling!).
+- **Glitchless Live `PLL2` VCO Nudge Breakthrough:** Bypassing `halPll2Set()` and writing **only `*(uint8_t*)0x10000342`** (`+1` at a time with 2 ms settle, never turning `PLL2` off) slewed `PLL2` smoothly from `594.00 → 634.50 MHz` (**`200.25 → 211.50 MHz`** SDIO clock) with **zero hangs** and **`35–36 / 64` CMD19 passes all the way to `211.50 MHz`**! Even accidentally paired with the weakest `100 Ω` (`g3=3`) card driver, **`200.25 MHz` (`63.49 MB/s`)** and **`209.25 MHz` (`44.94 MB/s`)** stayed TRUE-1× locked (and 32 MB PRNG check passed `0 / 8,388,608` bit errors on-camera & Mac!). Next (`LI`): re-run `200.25 → 213.75 MHz` with **`Type A 33 Ω` strongest card driver (`g3=1`)** + **write-phase tap sweep (`p ∈ {0,1,2,3}`)** at every step!
 
 ---
 
