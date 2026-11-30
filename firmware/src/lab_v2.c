@@ -295,40 +295,39 @@ int lab_on_shutter(void) {
 
     if (st->bench_mode) {
         /*
-         * Dedicated PLL2 Precision Ladder: 198.00 -> 213.75 MHz in 2.25 MHz steps!
-         * (LE proved 0x10000085 [SD] is the ONLY peripheral in the camera on PLL2!)
-         * (LF -> D:\LAB_SD15.BIN, 96 x u32 = 384B):
-         *   [0..63]  : 8 PLL2 steps mult=88..95 (198.00, 200.25, 202.50, 204.75, 207.00, 209.25, 211.50, 213.75 MHz)
+         * Safe Dedicated PLL2 Ladder (LG -> D:\LAB_SD15.BIN, 96 x u32 = 384B):
+         * Switches SDIO safely onto PLL0 (129.6 MHz) BEFORE every halPll2Set() call,
+         * and checkpoints D:\LAB_SD15.BIN after EVERY step so nothing is ever lost!
+         *
+         *   [0..47]  : 6 PLL2 steps mult=88..93 (198.00, 200.25, 202.50, 204.75, 207.00, 209.25 MHz)
          *              Each step = 8 u32:
          *                [+0] mult, [+1] act_khz,
          *                [+2] Q2 pass|(reg<<8), [+3] Q2 dt_16mb, [+4] Q2 clk_st_aft,
          *                [+5] Q3 pass|(reg<<8), [+6] Q3 dt_16mb, [+7] Q3 clk_st_aft
-         *   [64..79] : Overall Winner 64 MB Sustained + 32 MB PRNG Write/Wipe/Readback Integrity Verify:
-         *                [64] win_mult, [65] win_clk, [66] win_reg, [67] dt_64mb, [68] clk_st_64,
-         *                [69] dt_32mb_w, [70] clk_st_w, [71] dt_32mb_r, [72] clk_st_r,
-         *                [73] bad_words, [74] first_bad, [75] wsum, [76] rsum
+         *   [64..79] : Winner 64 MB Sustained + 32 MB PRNG Write/Wipe/Readback Integrity Verify
          */
         uint32_t rep[96];
         for (uint32_t i = 0; i < 96; i++) rep[i] = 0;
         volatile uint8_t *sd = PTR_SD_CARD0;
-        *PTR_SD_DMA_MAX_SEC = 2048; /* hardware 20-bit DMA max = 1 MB */
+        *PTR_SD_DMA_MAX_SEC = 2048;
 
         void *buf = FN_OS_MEM_ALLOC(0x00800000); /* 8 MB safe contiguous DDR3 */
         if (buf) {
             uint32_t win_mult = 88, win_clk = 0, win_reg = 0xC9, win_dt16 = 0xFFFFFFFF;
 
-            for (uint32_t step = 0; step < 8; step++) {
+            for (uint32_t step = 0; step < 6; step++) {
                 uint32_t mult = 88 + step;
-                uint32_t target_khz = mult * 2250 + 100; /* guarantees PLL2/3 beats PLL0/4 & PLL1/4 */
+                uint32_t target_khz = mult * 2250 + 100;
                 uint32_t base = step * 8;
                 rep[base + 0] = mult;
 
-                /* Program dedicated SD-only PLL2: pre=0 (27 MHz), mult=88..95, post=0, flag=0x0C (/4) */
+                /* Park SDIO safely on PLL0 (129.6 MHz) while reprogramming PLL2! */
+                sd_force_1x_clk(sd, 130000, 3, 0);
                 FN_PLL2_SET(0, mult, 0, 0x0C);
+
                 uint32_t act = sd_force_1x_clk(sd, target_khz, 3, 0);
                 rep[base + 1] = act;
 
-                /* Test both winning clk_rvs=1 quadrants: Q2 (clk-, rx+) and Q3 (clk-, rx-) */
                 for (uint32_t qi = 0; qi < 2; qi++) {
                     uint32_t quad = 2 + qi;
                     act = sd_force_1x_clk(sd, target_khz, 3, 0);
@@ -352,25 +351,31 @@ int lab_on_shutter(void) {
                     rep[base + 2 + qi * 3 + 1] = dt;
                     rep[base + 2 + qi * 3 + 2] = st_aft;
                 }
+
+                /* Checkpoint progress safely on PLL0 (129.6 MHz -> stock PLL2 99 MHz) after each step */
+                sd_force_1x_clk(sd, 130000, 3, 0);
+                FN_PLL2_SET(0, 88, 0, 0x0C);
+                sd_force_1x_clk(sd, 100000, 3, 0);
+                FN_SD_CMD19_TUNE(sd);
+                rep[64] = win_mult;
+                rep[65] = win_clk;
+                rep[66] = win_reg;
+                rep[95] = step + 1; /* completed steps counter */
+                FN_FS_SIMPLE_WRITE("D:\\LAB_SD15.BIN", rep, sizeof(rep));
             }
 
             /* Verify overall fastest locked clock with 64 MB sustained + 32 MB PRNG bit-exact check */
-            rep[64] = win_mult;
-            rep[65] = win_clk;
-            rep[66] = win_reg;
-
             if (win_clk >= 190000) {
                 uint32_t target_khz = win_mult * 2250 + 100;
+                sd_force_1x_clk(sd, 130000, 3, 0);
                 FN_PLL2_SET(0, win_mult, 0, 0x0C);
                 sd_force_1x_clk(sd, target_khz, 3, 0);
                 FN_SD_PHASE_SET(win_reg);
                 FN_SD_TX_INV(0);
 
-                /* 64 MB continuous sustained write */
-                rep[67] = bench_write_chunks(buf, 0x04000000, 0x00800000);
+                rep[67] = bench_write_chunks(buf, 0x04000000, 0x00800000); /* 64 MB */
                 rep[68] = sd_pack_clk_state(sd);
 
-                /* Re-assert winning clock & run 32 MB PRNG write + RAM wipe + readback verify */
                 sd_force_1x_clk(sd, target_khz, 3, 0);
                 FN_SD_PHASE_SET(win_reg);
                 FN_SD_TX_INV(0);
@@ -426,10 +431,12 @@ int lab_on_shutter(void) {
             FN_OS_MEM_FREE(buf);
         }
 
-        /* ALWAYS restore stock PLL2 (594 MHz) & safe 99 MHz before saving report */
+        /* Restore stock PLL2 (594 MHz) & safe 99 MHz before final save */
+        sd_force_1x_clk(sd, 130000, 3, 0);
         FN_PLL2_SET(0, 88, 0, 0x0C);
         sd_force_1x_clk(sd, 100000, 3, 0);
         FN_SD_CMD19_TUNE(sd);
+        rep[95] = 99; /* all done! */
         FN_FS_SIMPLE_WRITE("D:\\LAB_SD15.BIN", rep, sizeof(rep));
         return 1;
     }
@@ -509,7 +516,7 @@ uint32_t lab_on_raw_frame(const char *path, const void *buf, uint32_t size) {
             uint32_t *p = (uint32_t *)&fhdr;
             for (int k = 0; k < 16; k++) p[k] = 0;
             copy_bytes(fhdr.magic, "V50LAB02", 8);
-            copy_bytes(fhdr.build, "TJT12052018_LF", 14);
+            copy_bytes(fhdr.build, "TJT12052018_LG", 14);
             fhdr.req_frames  = st->req_frames;
             fhdr.ae_mode     = st->ae_mode;
             fhdr.exp1        = st->exp1;
