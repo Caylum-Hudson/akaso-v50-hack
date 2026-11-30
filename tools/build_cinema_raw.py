@@ -23,10 +23,10 @@ STOCK_BRN = (
     "AKASO_V50 Pro_20181205_V6/AKASO_V50 Pro_20181205_V6/SPHOST.BRN"
 )
 SRC_C = "firmware/src/cinema_raw.c"
-OUT_DIR = "firmware/builds/V6_CINEMA_01"
+OUT_DIR = "firmware/builds/V6_CINEMA_02"
 OBJ_O = os.path.join(OUT_DIR, "cinema_raw.o")
 OUT_BRN = os.path.join(OUT_DIR, "SPHOST.BRN")
-BUILD_VER = b"TJT12052018_C1\x00"
+BUILD_VER = b"TJT12052018_C2\x00"
 
 VA_VERSION_STR      = 0x407C94EB
 VA_HOOK_KEY         = 0x4003251C  # cmp r5, r3 inside appVideoViewKeyHandler
@@ -35,6 +35,7 @@ VA_HOOK_SHUTTER     = 0x400325D0  # movw r0, #0x202
 VA_VIDEOREC_CONT    = 0x400325F8
 VA_VIDEOPV_EPILOGUE = 0x400326C4
 VA_HOOK_FRAME       = 0x40401D70  # bl fsSimpleWrite (0x405C238C)
+VA_SKIP_STOCK_TP    = 0x400358B8  # bl 0x40041db8 (stock arrows + old touchboxes -> NOP)
 VA_HOOK_OSD         = 0x400358CC  # b appOsd_GfxRefreshSet (0x400159F4)
 
 VA_SD_CAP_1         = 0x40001518  # movweq r0, #0x6440 -> #0xD0C0
@@ -286,6 +287,7 @@ def main():
     assert struct.unpack_from("<I", brn, va_to_brn(VA_HOOK_KEY))[0] == enc_cmp_reg(5, 3)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_HOOK_SHUTTER))[0] == 0xE3000202
     assert struct.unpack_from("<I", brn, va_to_brn(VA_HOOK_FRAME))[0] == enc_b(VA_HOOK_FRAME, 0x405C238C, link=True)
+    assert struct.unpack_from("<I", brn, va_to_brn(VA_SKIP_STOCK_TP))[0] == enc_b(VA_SKIP_STOCK_TP, 0x40041DB8, link=True)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_HOOK_OSD))[0] == enc_b(VA_HOOK_OSD, 0x400159F4, link=False)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_1))[0] == enc_movw(0, 0x6440, cond=0x0)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_2))[0] == enc_movw(3, 0x6480, cond=0xE)
@@ -296,6 +298,7 @@ def main():
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_KEY), enc_b(VA_HOOK_KEY, key_tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_SHUTTER), enc_b(VA_HOOK_SHUTTER, shutter_tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_FRAME), enc_b(VA_HOOK_FRAME, va_on_frame, link=True))
+    struct.pack_into("<I", brn, va_to_brn(VA_SKIP_STOCK_TP), 0xE1A00000)  # NOP out stock preview arrows/touchboxes
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_OSD), enc_b(VA_HOOK_OSD, va_on_osd, link=False))
 
     # Unlock UHS-I SDR104 198 MHz + max pad drive (stock PLL ceiling 208000 KHz kept intact!)

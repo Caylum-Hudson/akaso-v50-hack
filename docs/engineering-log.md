@@ -175,6 +175,14 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
     - **Hook C (`0x400358CC`, tail of `appVideoOsdShow`):** Renders the redesigned `320×240` Cinema HUD (color-coded `RAW VID` red / `RAW PHO` blue / `H.265` amber mode pill, live `REC 0042` / `SAVE 000` status, `198M` badge, subtle corner framing brackets, and highlighted bottom Shutter & ISO control pills) before calling `appOsd_GfxRefreshSet(1)` (`0x400159F4`) for flicker-free double-buffered display.
   - **Adobe DNG 1.4 / CinemaDNG Exporter (`tools/decode_rvd.py`):** Added pure-Python uncompressed 16-bit DNG 1.4 writer (`--dng` for `.RVD` sequences, automatic `.dng` for `.RVP` RAW photos) verified natively by macOS CoreImage (`com.adobe.raw-image`, `format: dng`, `4320×2416` 16-bit CFA).
 
+### `TJT12052018_C2` — Clean Stop Fix, Native Custom Touchscreen Buttons (`0x40056C1C`), & 2-Button Up/Down Control
+- **Root-Cause Fix for `C1` Stop Freeze (`0x4040159C`):** Real-hardware testing showed `C1` streamed real 12-bit RAW clusters (`fsck_exfat`: `/CIN_000.RVD is zero length but has clusters`), then froze on Stop because `cmdPrvRaw("0")` invokes `osThreadDestroy(thrSaveRaw)` (`0x4066DD70`), killing `thrSaveRaw` mid-frame while holding a hardware sensor buffer (`sp5kRawBufGet` without `sp5kRawBufRelease`) and leaving `in_frame=1` so `thrCinWr` never closed `fd`. **Fix:** Never call `cmdPrvRaw("0")`; instead set `*PTR_PVRAW_DONE = 1` (`0x4092D478`) & `*PTR_PVRAW_REQ_NUM = 0` (`0x4092D43C`), letting `thrSaveRaw`'s own exit path (`0x40401DCC..0x40401DF4`) cleanly call `sp5kPreviewRawDisable(0)` (`0x404F9F74`) and `sp5kRawBufRelease` (`0x404C27D0`).
+- **Native Custom Touchscreen Registration (`appTpButtonDel` @ `0x40027C78`, `appTpButtonAdd` @ `0x40056C1C`):**
+  - NOP'd `0x400358B8` (`bl 0x40041DB8`) to eliminate stock preview arrow icons & invisible legacy Wi-Fi/menu touchboxes.
+  - Registered 5 pixel-exact touch buttons directly onto our Cinema HUD (`[MODE]`, `[SHUTTER]`, `[ISO]`, `[SET]` → `0xF1001037` Stock Settings, and center viewfinder exit).
+  - Tapping `[SHUTTER]` or `[ISO]` highlights the pill solid amber/blue (`M:- OK:+` hint) so the camera's **2 physical buttons** step the selected parameter **DOWN (`MODE`)** and **UP (`SHUTTER`)** bidirectionally!
+  - Replaced the frame-count REC readout with a real **`R MM:SS`** elapsed timer updated every 500 ms, and locked `MODE` cleanly to **`RAW VID ↔ RAW PHO ↔ H.265`** so it never gets trapped in stock Photo/Playback loops. (`6,528 / 6,560 B`, `0` NEON/VFP, `0x1FC = 0x5cba5bce`.)
+
 ---
 
 ## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)

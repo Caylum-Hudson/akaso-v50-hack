@@ -55,17 +55,17 @@ Writing a custom **256-point 4-quadrant `CMD19` tuner** directly calling `0x405A
 
 ---
 
-## Open CinemaRAW v1 (`TJT12052018_C1`) — Standalone Cinema Firmware
+## Open CinemaRAW v2 (`TJT12052018_C2`) — Standalone Touch + 2-Button Cinema Firmware
 
-No `LABCAP.TXT` required — boots straight into the redesigned **Cinema HUD** with live physical controls, 198 MHz bit-exact SDIO turbo, 60 MB async DDR3 ring-buffered RAW video, and 12-bit RAW photo capture:
+No `LABCAP.TXT` required — boots straight into the redesigned **Touch + 2-Button Cinema HUD** with custom native touchscreen buttons (`appTpButtonAdd` @ `0x40056C1C`), 198 MHz bit-exact SDIO turbo, 60 MB async DDR3 ring-buffered RAW video, and 12-bit RAW photo capture:
 
-| Physical Button | Function (Live Preview) |
+| Input | Action (Live Preview) |
 | :--- | :--- |
-| **MODE** (front) | Cycles **`RAW VID`** (red) → **`RAW PHO`** (blue) → **`H.265`** (amber) → Stock Photo / Playback |
-| **UP** (top side) | Cycles **Shutter Speed** live (`AUTO`, `1/30`, `1/48`, `1/60`, `1/100`, `1/125`, `1/250`, `1/500`, `1/1000`, `1/2000`, `1/4000 s`) — works in standby AND mid-recording |
-| **DOWN** (bottom side) | Cycles **ISO** live (`AUTO`, `100`, `200`, `400`, `800`, `1600`, `3200`) — works in standby AND mid-recording |
-| **SHUTTER** (top) | Starts/stops **`RAW VID`** (`CIN_xxx.RVD`, 60 MB async DDR3 ring + 198 MHz SDIO + gyro), snaps **`RAW PHO`** (`RVP_xxx.RVP`, 12-bit Bayer still in ~150 ms), or records **`H.265`** with manual exposure |
-| **Touch / Menu** | 100% untouched — opens stock Video Settings anytime (switch 4K 12-bit RAW-ABC vs 1080p/2K RAW, format SD, check version) |
+| **Tap `[SH:AUTO]`** (bottom-left) | Toggles **Shutter Speed edit mode** (solid **AMBER** pill, top hint `M:- OK:+`) — use **Front `MODE` (`-`)** and **Top `SHUTTER` (`+`)** to step `AUTO ↔ 1/30 ↔ 1/48 ↔ 1/60 ↔ ... ↔ 1/4000` live! Tap again or tap center to lock |
+| **Tap `[ISO:A]`** (bottom-center) | Toggles **ISO edit mode** (solid **BLUE/CYAN** pill, top hint `M:- OK:+`) — use **Front `MODE` (`-`)** and **Top `SHUTTER` (`+`)** to step `AUTO ↔ 100 ↔ 200 ↔ 400 ↔ 800 ↔ 1600 ↔ 3200` live! |
+| **Tap `[SET]`** (bottom-right) | Opens native **Stock Settings menu** (switch 4K 12-bit RAW-ABC vs 1080p/2K RAW, format SD, WiFi, version) |
+| **Front `MODE`** (or **Tap top-left Mode Pill**) | Cycles cleanly ONLY between **`RAW VID`** (red) ↔ **`RAW PHO`** (blue) ↔ **`H.265`** (amber) — never gets stuck in stock Photo/Playback |
+| **Top `SHUTTER`** (when not editing) | Starts/stops **`RAW VID`** (`CIN_xxx.RVD` with real `R MM:SS` timer), snaps **`RAW PHO`** (`RVP_xxx.RVP`), or records **`H.265`** with locked manual exposure |
 
 ### Building & Exporting to CinemaDNG / Adobe DNG
 
