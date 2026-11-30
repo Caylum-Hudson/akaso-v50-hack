@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-Decoder, CinemaDNG Exporter & Telemetry Analyzer for AKASO V50 Pro Open CinemaRAW
-files:
-  - .RVD ("V50LAB02"): Continuous 12-bit Bayer RAW video + ms timestamps + ICG-20660 gyro
-  - .RVP ("V50RVP01"): Single-frame 12-bit Bayer RAW photo + EXIF exposure/ISO + gyro
+Full-Resolution Decoder, Apple ProRes 422 HQ Video Encoder & CinemaDNG Exporter
+for AKASO V50 Pro Open CinemaRAW files:
+  - .RVD ("V50LAB03" 512B-aligned or legacy "V50LAB02"): 12-bit Bayer RAW video
+  - .RVP ("V50RVP01"): Single-frame 12-bit Bayer RAW photo
 
 Outputs:
-  - Standards-compliant uncompressed 16-bit CinemaDNG / Adobe DNG 1.4 (.dng)
-    compatible with DaVinci Resolve, Lightroom, Darktable, and RawTherapee (--dng)
-  - Demosaiced sRGB preview PNGs + H.264 MP4 preview (when ffmpeg is installed)
-  - Per-frame CSV telemetry (timestamps, FPS, Shutter, ISO, 3-axis gyro)
+  - Full-resolution (4320x2416 4.3K) broadcast-grade Apple ProRes 422 HQ (.mov)
+    video playable natively in QuickTime, Finder, DaVinci Resolve & Final Cut Pro
+  - Optional 16-bit uncompressed CinemaDNG / Adobe DNG 1.4 (.dng) sequence (--dng)
+  - Full-resolution demosaiced PNG frames + per-frame gyro/exposure CSV telemetry
 """
 import argparse
 import os
@@ -20,12 +20,11 @@ import numpy as np
 
 from decode_v50_raw import decode_v50_raw
 
-# Known Panasonic MN34110 frame byte sizes -> (width, height, fmt)
 KNOWN_MODES = {
-    9789632: (4320, 2416, "rawabc12"),   # 16:9 full-width 4K+ 12-bit RAW-ABC
-    7776000: (3840, 2160, "rawabc12"),   # 16:9 4K 12-bit RAW-ABC
-    2626560: (2160, 1216, "raw8"),       # 16:9 2x2 binned 1080p60 8-bit Bayer
-    2461696: (2160, 1216, "rawabc12"),   # 16:9 2x2 binned 12-bit RAW-ABC
+    9789632: (4320, 2416, "rawabc12"),   # 4.3K 16:9 12-bit RAW-ABC
+    7776000: (3840, 2160, "rawabc12"),   # 4K UHD 16:9 12-bit RAW-ABC
+    2626560: (2160, 1216, "raw8"),       # 2K/1080p 8-bit Bayer
+    2461696: (2160, 1216, "rawabc12"),   # 2K/1080p 12-bit RAW-ABC
 }
 
 CFA_PATTERNS = {
@@ -64,6 +63,54 @@ def agcidx_to_iso(agc_idx: int) -> float:
     return 100.0 * (2.0 ** (agc_idx / 16.0))
 
 
+def demosaic_rggb_fullres(bayer12: np.ndarray, bl: float, r_gain: float, b_gain: float, hi_scale: float) -> np.ndarray:
+    """
+    Fast vectorized FULL-RESOLUTION (H x W x 3) bilinear Bayer RGGB demosaic.
+    Preserves all 4320 x 2416 pixels with zero downscaling!
+    """
+    f = np.maximum(bayer12.astype(np.float32) - bl, 0.0)
+    p = np.pad(f, 1, mode="reflect")  # (H+2, W+2)
+    H, W = f.shape
+
+    # Precompute 4 neighbor averages over padded grid (indices [1:-1, 1:-1] = original pixels)
+    horiz = 0.5 * (p[1:-1, 0:-2] + p[1:-1, 2:])
+    vert  = 0.5 * (p[0:-2, 1:-1] + p[2:, 1:-1])
+    cross = 0.25 * (p[1:-1, 0:-2] + p[1:-1, 2:] + p[0:-2, 1:-1] + p[2:, 1:-1])
+    diag  = 0.25 * (p[0:-2, 0:-2] + p[0:-2, 2:] + p[2:, 0:-2] + p[2:, 2:])
+
+    R = np.empty((H, W), dtype=np.float32)
+    G = np.empty((H, W), dtype=np.float32)
+    B = np.empty((H, W), dtype=np.float32)
+
+    # RGGB layout:
+    #   (even y, even x) = R
+    #   (even y, odd  x) = Gr
+    #   (odd  y, even x) = Gb
+    #   (odd  y, odd  x) = B
+    R[0::2, 0::2] = f[0::2, 0::2]
+    R[0::2, 1::2] = horiz[0::2, 1::2]
+    R[1::2, 0::2] = vert[1::2, 0::2]
+    R[1::2, 1::2] = diag[1::2, 1::2]
+
+    G[0::2, 0::2] = cross[0::2, 0::2]
+    G[0::2, 1::2] = f[0::2, 1::2]
+    G[1::2, 0::2] = f[1::2, 0::2]
+    G[1::2, 1::2] = cross[1::2, 1::2]
+
+    B[0::2, 0::2] = diag[0::2, 0::2]
+    B[0::2, 1::2] = vert[0::2, 1::2]
+    B[1::2, 0::2] = horiz[1::2, 0::2]
+    B[1::2, 1::2] = f[1::2, 1::2]
+
+    R *= r_gain
+    B *= b_gain
+
+    inv_hi = 1.0 / max(hi_scale, 1.0)
+    rgb = np.clip(np.stack([R, G, B], axis=-1) * inv_hi, 0.0, 1.0)
+    srgb = np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * np.power(rgb, 1.0 / 2.4) - 0.055)
+    return np.clip(srgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+
 def write_dng(
     path: str,
     bayer12: np.ndarray,
@@ -79,29 +126,17 @@ def write_dng(
 ):
     """Write a standards-compliant 16-bit uncompressed DNG 1.4 / CinemaDNG file."""
     H, W = bayer12.shape
-    raw_u16 = np.ascontiguousarray(bayer12, dtype="<u2")
-    raw_bytes = raw_u16.tobytes()
-
-    # TIFF types: 1=BYTE, 2=ASCII, 3=SHORT, 4=LONG, 5=RATIONAL, 10=SRATIONAL
-    TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 10: 8}
+    raw_bytes = np.ascontiguousarray(bayer12, dtype="<u2").tobytes()
 
     def pack_val(ttype, values):
-        if ttype == 1:
-            return bytes(values)
-        if ttype == 2:
-            b = values.encode("ascii") + b"\x00"
-            return b
-        if ttype == 3:
-            return struct.pack(f"<{len(values)}H", *values)
-        if ttype == 4:
-            return struct.pack(f"<{len(values)}I", *values)
-        if ttype == 5:
-            return b"".join(struct.pack("<II", n, d) for n, d in values)
-        if ttype == 10:
-            return b"".join(struct.pack("<ii", n, d) for n, d in values)
+        if ttype == 1: return bytes(values)
+        if ttype == 2: return values.encode("ascii") + b"\x00"
+        if ttype == 3: return struct.pack(f"<{len(values)}H", *values)
+        if ttype == 4: return struct.pack(f"<{len(values)}I", *values)
+        if ttype == 5: return b"".join(struct.pack("<II", n, d) for n, d in values)
+        if ttype == 10: return b"".join(struct.pack("<ii", n, d) for n, d in values)
         raise ValueError(ttype)
 
-    # Neutral D65 camera->XYZ(D50) ColorMatrix1 (standard CMOS baseline, tunable in Resolve/Lightroom)
     cm1 = [
         (7800, 10000), (-2100, 10000), (-700, 10000),
         (-3600, 10000), (11800, 10000), (2000, 10000),
@@ -113,87 +148,69 @@ def write_dng(
         (int(round(10000 / max(b_gain, 0.1))), 10000),
     ]
     exp_num = max(1, int(round(exp_sec * 1_000_000)))
-    exp_den = 1_000_000
     cfa = CFA_PATTERNS.get(pattern.upper(), CFA_PATTERNS["RGGB"])
 
-    # EXIF SubIFD entries (sorted by tag ID!)
     exif_entries = [
-        (33434, 5, 1, pack_val(5, [(exp_num, exp_den)])),                 # ExposureTime
-        (34855, 3, 1, pack_val(3, [max(50, min(65535, int(iso)))])),     # ISOSpeedRatings
+        (33434, 5, 1, pack_val(5, [(exp_num, 1_000_000)])),
+        (34855, 3, 1, pack_val(3, [max(50, min(65535, int(iso)))])),
     ]
 
-    # Place data blocks sequentially after TIFF header (8B) + IFD0 + EXIF SubIFD
-    # We'll assemble IFD0 with placeholder offsets for StripOffsets & ExifIFD, then patch.
     ifd0_entries = [
-        (254, 4, 1, pack_val(4, [0])),                         # NewSubfileType (0 = full-res RAW)
-        (256, 4, 1, pack_val(4, [W])),                         # ImageWidth
-        (257, 4, 1, pack_val(4, [H])),                         # ImageLength
-        (258, 3, 1, pack_val(3, [16])),                        # BitsPerSample
-        (259, 3, 1, pack_val(3, [1])),                         # Compression (1 = uncompressed)
-        (262, 3, 1, pack_val(3, [32803])),                     # PhotometricInterpretation (CFA)
-        (271, 2, len(make) + 1, pack_val(2, make)),            # Make
-        (272, 2, len(model) + 1, pack_val(2, model)),          # Model
-        (273, 4, 1, None),                                     # StripOffsets (patched)
-        (274, 3, 1, pack_val(3, [1])),                         # Orientation (1 = top-left)
-        (277, 3, 1, pack_val(3, [1])),                         # SamplesPerPixel
-        (278, 4, 1, pack_val(4, [H])),                         # RowsPerStrip
-        (279, 4, 1, pack_val(4, [len(raw_bytes)])),            # StripByteCounts
-        (284, 3, 1, pack_val(3, [1])),                         # PlanarConfiguration (chunky)
-        (305, 2, len("OpenCinemaRAW C1") + 1, pack_val(2, "OpenCinemaRAW C1")),
-        (33421, 3, 2, pack_val(3, [2, 2])),                    # CFARepeatPatternDim
-        (33422, 1, 4, cfa),                                    # CFAPattern
-        (34665, 4, 1, None),                                   # ExifIFD pointer (patched)
-        (50706, 1, 4, bytes([1, 4, 0, 0])),                    # DNGVersion 1.4.0.0
-        (50707, 1, 4, bytes([1, 1, 0, 0])),                    # DNGBackwardVersion 1.1.0.0
-        (50708, 2, len(model) + 1, pack_val(2, model)),        # UniqueCameraModel
-        (50714, 3, 1, pack_val(3, [max(0, int(black_level))])),# BlackLevel
-        (50717, 4, 1, pack_val(4, [int(white_level)])),        # WhiteLevel
-        (50718, 5, 2, pack_val(5, [(1, 1), (1, 1)])),          # DefaultScale
-        (50721, 10, 9, pack_val(10, cm1)),                     # ColorMatrix1
-        (50728, 5, 3, pack_val(5, as_shot_neutral)),           # AsShotNeutral
-        (50778, 3, 1, pack_val(3, [21])),                      # CalibrationIlluminant1 (D65)
+        (254, 4, 1, pack_val(4, [0])),
+        (256, 4, 1, pack_val(4, [W])),
+        (257, 4, 1, pack_val(4, [H])),
+        (258, 3, 1, pack_val(3, [16])),
+        (259, 3, 1, pack_val(3, [1])),
+        (262, 3, 1, pack_val(3, [32803])),
+        (271, 2, len(make) + 1, pack_val(2, make)),
+        (272, 2, len(model) + 1, pack_val(2, model)),
+        (273, 4, 1, None),
+        (274, 3, 1, pack_val(3, [1])),
+        (277, 3, 1, pack_val(3, [1])),
+        (278, 4, 1, pack_val(4, [H])),
+        (279, 4, 1, pack_val(4, [len(raw_bytes)])),
+        (284, 3, 1, pack_val(3, [1])),
+        (305, 2, len("OpenCinemaRAW C3") + 1, pack_val(2, "OpenCinemaRAW C3")),
+        (33421, 3, 2, pack_val(3, [2, 2])),
+        (33422, 1, 4, cfa),
+        (34665, 4, 1, None),
+        (50706, 1, 4, bytes([1, 4, 0, 0])),
+        (50707, 1, 4, bytes([1, 1, 0, 0])),
+        (50708, 2, len(model) + 1, pack_val(2, model)),
+        (50714, 3, 1, pack_val(3, [max(0, int(black_level))])),
+        (50717, 4, 1, pack_val(4, [int(white_level)])),
+        (50718, 5, 2, pack_val(5, [(1, 1), (1, 1)])),
+        (50721, 10, 9, pack_val(10, cm1)),
+        (50728, 5, 3, pack_val(5, as_shot_neutral)),
+        (50778, 3, 1, pack_val(3, [21])),
     ]
     ifd0_entries.sort(key=lambda e: e[0])
 
-    # Layout:
-    #   [0..8)          TIFF header ("II", 42, ifd0_off=8)
-    #   [8..ifd0_end)   IFD0 table (2 + 12*N + 4)
-    #   [ifd0_end..)    IFD0 extra data (padded to 4B)
-    #   [exif_off..)    EXIF SubIFD table + extra data (padded to 16B)
-    #   [strip_off..)   Raw 16-bit Bayer strip bytes
     ifd0_off = 8
-    ifd0_size = 2 + 12 * len(ifd0_entries) + 4
-    extra_off = ifd0_off + ifd0_size
+    extra_off = ifd0_off + 2 + 12 * len(ifd0_entries) + 4
     extra_blob = bytearray()
     resolved_ifd0 = []
-
     for tag, ttype, count, data_b in ifd0_entries:
         if data_b is None:
             resolved_ifd0.append((tag, ttype, count, None))
-            continue
-        if len(data_b) <= 4:
-            val_field = data_b.ljust(4, b"\x00")
-            resolved_ifd0.append((tag, ttype, count, val_field))
+        elif len(data_b) <= 4:
+            resolved_ifd0.append((tag, ttype, count, data_b.ljust(4, b"\x00")))
         else:
-            while (extra_off + len(extra_blob)) % 4 != 0:
-                extra_blob.append(0)
+            while (extra_off + len(extra_blob)) % 4 != 0: extra_blob.append(0)
             ptr = extra_off + len(extra_blob)
             extra_blob.extend(data_b)
             resolved_ifd0.append((tag, ttype, count, struct.pack("<I", ptr)))
 
-    while (extra_off + len(extra_blob)) % 4 != 0:
-        extra_blob.append(0)
+    while (extra_off + len(extra_blob)) % 4 != 0: extra_blob.append(0)
     exif_off = extra_off + len(extra_blob)
-    exif_size = 2 + 12 * len(exif_entries) + 4
-    exif_extra_off = exif_off + exif_size
+    exif_extra_off = exif_off + 2 + 12 * len(exif_entries) + 4
     exif_extra = bytearray()
     exif_table = bytearray(struct.pack("<H", len(exif_entries)))
     for tag, ttype, count, data_b in exif_entries:
         if len(data_b) <= 4:
             val_field = data_b.ljust(4, b"\x00")
         else:
-            while (exif_extra_off + len(exif_extra)) % 4 != 0:
-                exif_extra.append(0)
+            while (exif_extra_off + len(exif_extra)) % 4 != 0: exif_extra.append(0)
             ptr = exif_extra_off + len(exif_extra)
             exif_extra.extend(data_b)
             val_field = struct.pack("<I", ptr)
@@ -204,13 +221,10 @@ def write_dng(
     pad_strip = (16 - (strip_off % 16)) % 16
     strip_off += pad_strip
 
-    # Build final IFD0 table with patched StripOffsets & ExifIFD
     ifd0_table = bytearray(struct.pack("<H", len(resolved_ifd0)))
     for tag, ttype, count, val_field in resolved_ifd0:
-        if tag == 273:
-            val_field = struct.pack("<I", strip_off)
-        elif tag == 34665:
-            val_field = struct.pack("<I", exif_off)
+        if tag == 273: val_field = struct.pack("<I", strip_off)
+        elif tag == 34665: val_field = struct.pack("<I", exif_off)
         ifd0_table.extend(struct.pack("<HHI", tag, ttype, count) + val_field)
     ifd0_table.extend(struct.pack("<I", 0))
 
@@ -220,8 +234,7 @@ def write_dng(
         out.write(extra_blob)
         out.write(exif_table)
         out.write(exif_extra)
-        if pad_strip:
-            out.write(b"\x00" * pad_strip)
+        if pad_strip: out.write(b"\x00" * pad_strip)
         out.write(raw_bytes)
 
 
@@ -254,19 +267,8 @@ def estimate_wb(bayer: np.ndarray):
     return bl, r_gain, b_gain
 
 
-def render_preview_png(bayer: np.ndarray, bl: float, r_gain: float, b_gain: float, hi_scale: float, out_path: str):
-    from PIL import Image
-    f = np.maximum(bayer.astype(np.float32) - bl, 0.0)
-    R = f[0::2, 0::2] * r_gain
-    G = 0.5 * (f[0::2, 1::2] + f[1::2, 0::2])
-    B = f[1::2, 1::2] * b_gain
-    rgb = np.clip(np.stack([R, G, B], axis=-1) / max(hi_scale, 1.0), 0.0, 1.0)
-    srgb = np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * np.power(rgb, 1.0 / 2.4) - 0.055)
-    img8 = np.clip(srgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    Image.fromarray(img8).save(out_path)
-
-
 def decode_rvp(rvp_file: str, out_dir: str, args):
+    from PIL import Image
     with open(rvp_file, "rb") as f:
         hdr = f.read(64)
         magic, build, fbytes, t_ms, live_exp, live_agc, gx, gy, gz, flags, sd_x10, sh_idx, iso_idx, _ = (
@@ -274,17 +276,9 @@ def decode_rvp(rvp_file: str, out_dir: str, args):
         )
         assert magic == b"V50RVP01", f"Bad RVP magic: {magic!r}"
         payload = f.read(fbytes)
-        assert len(payload) == fbytes, f"Truncated RVP payload: {len(payload)}/{fbytes}"
+        assert len(payload) == fbytes
 
     W, H, fmt = guess_geometry(fbytes)
-    build_str = build.rstrip(b"\x00").decode("ascii", "ignore")
-    print(f"=== {rvp_file} (12-Bit RAW Photo) ===")
-    print(f"  Build     : {build_str} | SDIO {sd_x10 / 10.0:.1f} MHz")
-    print(f"  Geometry  : {W} x {H} {fmt} {args.pattern} ({fbytes:,} B)")
-    print(f"  Exposure  : expIdx={live_exp} (1/{1.0/expidx_to_sec(live_exp):.0f}s, {expidx_to_ms(live_exp):.2f} ms), "
-          f"agcIdx={live_agc} (ISO {agcidx_to_iso(live_agc):.0f})")
-    print(f"  Gyro      : ({gx}, {gy}, {gz}) | Flags: 0x{flags:x}")
-
     bayer = decode_payload(payload, W, H, fmt, out_dir, "rvp")
     bl, r_gain, b_gain = estimate_wb(bayer)
     hi = float(np.percentile(np.maximum(bayer.astype(np.float32) - bl, 0.0), 99.5))
@@ -297,20 +291,23 @@ def decode_rvp(rvp_file: str, out_dir: str, args):
         white_level=4095, r_gain=r_gain, b_gain=b_gain,
         exp_sec=expidx_to_sec(live_exp), iso=int(round(agcidx_to_iso(live_agc))),
     )
-    render_preview_png(bayer, bl, r_gain, b_gain, hi, png_path)
-    if args.save_npy:
-        np.save(os.path.join(out_dir, f"{stem}_bayer12.npy"), bayer)
-    print(f"  Wrote DNG : {dng_path} ({os.path.getsize(dng_path):,} B)")
-    print(f"  Wrote PNG : {png_path}")
+    img8 = demosaic_rggb_fullres(bayer, bl, r_gain, b_gain, hi)
+    Image.fromarray(img8).save(png_path)
+    print(f"Wrote FULL-RES {W}x{H} DNG: {dng_path}")
+    print(f"Wrote FULL-RES {W}x{H} PNG: {png_path}")
 
 
 def main():
+    from PIL import Image
     p = argparse.ArgumentParser()
     p.add_argument("input_file", help="Path to CIN_xxx.RVD, LAB_xxx.RVD, or RVP_xxx.RVP")
-    p.add_argument("--out-dir", help="Output directory for decoded DNGs / PNGs / MP4")
+    p.add_argument("--out-dir", help="Output directory")
+    p.add_argument("--mov-out", help="Optional explicit path for full-res Apple ProRes 422 HQ .mov")
+    p.add_argument("--fps", type=float, default=0.0, help="Override output video FPS (0 = measured avg FPS)")
     p.add_argument("--pattern", default="RGGB")
-    p.add_argument("--dng", action="store_true", help="Export 16-bit CinemaDNG (.dng) sequence")
-    p.add_argument("--no-png", action="store_true", help="Skip PNG/MP4 preview rendering")
+    p.add_argument("--dng", action="store_true", help="Also export 16-bit CinemaDNG (.dng) sequence")
+    p.add_argument("--no-png", action="store_true", help="Skip PNG/video rendering")
+    p.add_argument("--keep-png", action="store_true", help="Keep per-frame PNGs after .mov encoding")
     p.add_argument("--save-npy", action="store_true", help="Also save 12-bit linear Bayer .npy per frame")
     p.add_argument("--max-frames", type=int, default=0, help="Limit decoded frames (0 = all)")
     args = p.parse_args()
@@ -325,37 +322,36 @@ def main():
         decode_rvp(args.input_file, out_dir, args)
         return
 
+    is_v3 = (magic8 == b"V50LAB03")
+    fhdr_sz = 512 if is_v3 else 64
+    rhdr_sz = 512 if is_v3 else 32
+    expected_fmagic = b"FRM3" if is_v3 else b"FRM0"
+
     with open(args.input_file, "rb") as f:
-        fhdr = f.read(64)
+        fhdr = f.read(fhdr_sz)
         magic, build, req_frames, ae_mode, exp1, iso, fld6, fld7, frame_bytes, dur_ms = struct.unpack_from(
             "<8s16sIIiiIIII", fhdr, 0
         )
-        assert magic == b"V50LAB02", f"Bad RVD/RVP magic: {magic!r}"
+        assert magic in (b"V50LAB02", b"V50LAB03"), f"Bad RVD magic: {magic!r}"
         W, H, fmt = guess_geometry(frame_bytes)
         build_str = build.rstrip(b"\x00").decode("ascii", "ignore")
-        is_c1 = "_C" in build_str
         print(f"=== {args.input_file} ===")
-        print(f"  Build       : {build_str}")
+        print(f"  Build       : {build_str} ({'512B-aligned v3' if is_v3 else 'v2'})")
         print(f"  Geometry    : {W} x {H} {fmt} {args.pattern} Bayer ({frame_bytes:,} B/frame)")
-        if is_c1:
-            print(f"  CinemaRAW   : frames={req_frames}, drops={fld6}, SDIO={fld7 / 10.0:.1f} MHz, "
-                  f"dur={dur_ms} ms, exp={exp1} ({expidx_to_ms(exp1):.2f} ms), ISO~{agcidx_to_iso(iso):.0f}")
-        else:
-            print(f"  Config      : req_frames={req_frames}, ae_mode={'MANUAL' if ae_mode==0 else 'AUTO'}, "
-                  f"exp1={exp1} ({expidx_to_ms(exp1):.2f} ms), iso_idx={iso} (~ISO {agcidx_to_iso(iso):.0f}), "
-                  f"step_at={fld6}, exp2={fld7}")
+        print(f"  CinemaRAW   : frames={req_frames}, drops={fld6}, SDIO={fld7 / 10.0:.1f} MHz, "
+              f"dur={dur_ms} ms, exp={exp1} ({expidx_to_ms(exp1):.2f} ms), ISO~{agcidx_to_iso(iso):.0f}")
 
         frames_meta = []
         frames_bayer = []
         idx = 0
         while True:
-            rhdr = f.read(32)
-            if len(rhdr) < 32:
+            rhdr = f.read(rhdr_sz)
+            if len(rhdr) < rhdr_sz:
                 break
-            fmagic, fidx, t_ms, fbytes, live_exp, live_agc, gx, gy, gz, flags = struct.unpack(
-                "<4sIIIiihhhH", rhdr
+            fmagic, fidx, t_ms, fbytes, live_exp, live_agc, gx, gy, gz, flags = struct.unpack_from(
+                "<4sIIIiihhhH", rhdr, 0
             )
-            assert fmagic == b"FRM0", f"Bad frame header at idx={idx}: {fmagic!r}"
+            assert fmagic == expected_fmagic, f"Bad frame header at idx={idx}: {fmagic!r}"
             payload = f.read(fbytes)
             if len(payload) < fbytes:
                 print(f"  [WARN] Truncated final frame {fidx}: got {len(payload)}/{fbytes} B")
@@ -380,12 +376,13 @@ def main():
     if dng_dir:
         os.makedirs(dng_dir, exist_ok=True)
 
-    print(f"\nDecoded {len(frames_meta)} consecutive RAW frames:")
+    print(f"\nDecoded {len(frames_meta)} consecutive FULL-RES {W}x{H} RAW frames:")
     print(f"{'Idx':>4s} {'Time(ms)':>9s} {'dt(ms)':>7s} {'ExpIdx':>7s} {'AgcIdx':>7s} {'Mean12b':>8s} {'CenterG':>8s} {'Gyro(X,Y,Z)':>22s} {'Flg':>3s}")
     t0 = frames_meta[0][1]
     prev_t = None
     dts = []
     csv_lines = ["frame_idx,timestamp_ms,dt_ms,live_exp,live_agc,mean_12b,center_g,gx,gy,gz,flags"]
+    png_paths = []
 
     for i, (m, bayer) in enumerate(zip(frames_meta, frames_bayer)):
         fidx, t_ms, fbytes, live_exp, live_agc, gx, gy, gz, flags = m
@@ -409,29 +406,36 @@ def main():
                 exp_sec=expidx_to_sec(live_exp), iso=int(round(agcidx_to_iso(live_agc))),
             )
         if not args.no_png:
-            render_preview_png(bayer, bl, r_gain, b_gain, hi_global, os.path.join(out_dir, f"frame_{i:04d}.png"))
+            img8 = demosaic_rggb_fullres(bayer, bl, r_gain, b_gain, hi_global)
+            pp = os.path.join(out_dir, f"frame_{i:04d}.png")
+            Image.fromarray(img8).save(pp)
+            png_paths.append(pp)
 
-    csv_path = os.path.join(out_dir, "telemetry.csv")
-    open(csv_path, "w").write("\n".join(csv_lines) + "\n")
+    open(os.path.join(out_dir, "telemetry.csv"), "w").write("\n".join(csv_lines) + "\n")
 
     if dts:
         avg_dt = sum(dts) / len(dts)
         fps = 1000.0 / avg_dt if avg_dt > 0 else 0
         mb_s = (frame_bytes / (1024 * 1024)) * fps
         print(f"\nSustained RAW video rate: {fps:.2f} fps (avg dt={avg_dt:.1f} ms, min={min(dts)} ms, max={max(dts)} ms, {mb_s:.1f} MB/s)")
-    if dng_dir:
-        print(f"Exported CinemaDNG sequence: {dng_dir}/ ({len(frames_meta)} x 16-bit DNG frames)")
 
-    if not args.no_png and shutil.which("ffmpeg"):
-        fps_out = max(1.0, round(1000.0 / (sum(dts) / len(dts)), 2)) if dts else 10.0
-        mp4_path = os.path.join(out_dir, "raw_video_preview.mp4")
-        subprocess.run([
-            "ffmpeg", "-y", "-framerate", str(fps_out),
-            "-i", os.path.join(out_dir, "frame_%04d.png"),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
-            mp4_path
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print(f"Encoded MP4 preview: {mp4_path} (@ {fps_out:.2f} fps)")
+    if not args.no_png and png_paths:
+        fps_out = args.fps if args.fps > 0 else (max(1.0, round(1000.0 / (sum(dts) / len(dts)), 2)) if dts else 6.0)
+        stem = os.path.splitext(os.path.basename(args.input_file))[0]
+        mov_path = args.mov_out or os.path.join(out_dir, f"{stem}.mov")
+        prores_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_prores_mov")
+        if os.path.exists(prores_bin):
+            subprocess.run([prores_bin, mov_path, f"{fps_out:.2f}"] + png_paths, check=True)
+            if not args.keep_png and args.mov_out:
+                for pp in png_paths:
+                    if os.path.exists(pp): os.remove(pp)
+        elif shutil.which("ffmpeg"):
+            subprocess.run([
+                "ffmpeg", "-y", "-framerate", f"{fps_out:.2f}",
+                "-i", os.path.join(out_dir, "frame_%04d.png"),
+                "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le",
+                mov_path
+            ], check=True)
 
 
 if __name__ == "__main__":

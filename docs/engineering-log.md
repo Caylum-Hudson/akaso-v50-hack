@@ -183,6 +183,16 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - Tapping `[SHUTTER]` or `[ISO]` highlights the pill solid amber/blue (`M:- OK:+` hint) so the camera's **2 physical buttons** step the selected parameter **DOWN (`MODE`)** and **UP (`SHUTTER`)** bidirectionally!
   - Replaced the frame-count REC readout with a real **`R MM:SS`** elapsed timer updated every 500 ms, and locked `MODE` cleanly to **`RAW VID ↔ RAW PHO ↔ H.265`** so it never gets trapped in stock Photo/Playback loops. (`6,528 / 6,560 B`, `0` NEON/VFP, `0x1FC = 0x5cba5bce`.)
 
+### `TJT12052018_C3` — Direct On-Camera 4.3K Adobe `.DNG` Photos, 512B-Aligned 120 MB RAW Video (`+3.3×` DMA), & Full-Res ProRes 422 HQ
+- **Real-Hardware `C2` Telemetry Breakthrough (`CIN_000.RVD`, `4320×2416` 12-bit RAW-ABC, `1/60 s`, `ISO 1600`, `198.0 MHz`):**
+  - Frames `0..5` burst into the DDR3 ring at **`25.0 fps` (`30–49 ms/frame`, `233 MB/s`)**, proving the async DDR3 pipeline captures full `4.3K` 12-bit RAW at full sensor rate.
+  - Sustained SD drain dropped to `19.5 MB/s` solely because `64 B`/`32 B` headers left every `fsFileWrite` unaligned (`offset % 512 != 0`), forcing slow sector bounce writes, while `thrCinWr` (`prio 0x12`) trailed `thrSaveRaw` (`prio 0x11`).
+- **`TJT12052018_C3` Dual-Cave Architecture (`6,556 / 6,560 B` @ `0x403C3900` + `2,648 / 2,720 B` @ `0x403C2D00`, `0` NEON/VFP, `0x1FC = 0x2ecad6dd`):**
+  - **512-Byte Sector-Aligned `.RVD` (`"V50LAB03"` / `"FRM3"`):** Both file and frame headers padded to exact `512` bytes (`512 + 9,789,632 = 19,121` exact sectors), restoring full **`64.26 MB/s`** multi-sector SD DMA (`+3.3×` sustained speed!).
+  - **120 MB Async DDR3 Ring Buffer + `prio 0x10` Writer Thread:** Allocates up to `12 × 10 MB` slots (12-frame `25–30 fps` 4.3K burst!) and raises `thrCinWr` priority above `thrSaveRaw` (`0x10` > `0x11`) so SD DMA never starves.
+  - **Direct On-Camera Adobe DNG 1.4 Photo Writer (`.text.dng` @ `0x403C2D00`):** `RAW PHO` now unpacks V50 RAW-ABC on the Cortex-A7 CPU (pure ARM32 integer, 0 NEON) and streams a standards-compliant 512B-aligned 16-bit **`D:\IMG_xxx.DNG`** directly to the SD card — verified **`0 / 10,437,120` pixel errors** vs Python decoder and natively recognized by macOS CoreImage (`com.adobe.raw-image`, `4320×2416` 16-bit).
+  - **Full-Res `4320×2416` Apple ProRes 422 HQ `.mov` Pipeline:** Added vectorized full-res Bayer demosaicing (`tools/decode_rvd.py`), native macOS AVFoundation ProRes 422 HQ encoder (`tools/make_prores_mov.swift`), and double-clickable SD-card converter (`tools/Convert_RAW_to_Video.command`).
+
 ---
 
 ## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)

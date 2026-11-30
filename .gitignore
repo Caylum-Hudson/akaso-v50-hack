@@ -21,3 +21,6 @@ firmware/builds/
 *.o
 *.rar
 *.zip
+
+# Compiled macOS ProRes helper
+tools/make_prores_mov

@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """
 Compile firmware/src/cinema_raw.c (ARMv7-A soft-float, 0 NEON/VFP) and inject into
-stock V6_181205 SPHOST.BRN to build AKASO V50 Pro Open CinemaRAW v1 (TJT12052018_C1).
+stock V6_181205 SPHOST.BRN to build AKASO V50 Pro Open CinemaRAW v3 (TJT12052018_C3).
 
 Hooks installed:
   1. SDIO 198 MHz SDR104 unlock   : 0x40001518, 0x4000154C, 0x40001554 -> 0xD0C0
   2. Hook K (Physical Key Handler): 0x4003251C -> key_trampoline -> cinema_on_key
   3. Hook A (Shutter Capture)     : 0x400325D0 -> shutter_trampoline -> cinema_on_shutter
   4. Hook B (RAW Frame Callback)  : 0x40401D70 -> bl cinema_on_raw_frame
-  5. Hook C (Cinema HUD Overlay)  : 0x400358CC -> b cinema_on_osd_draw
+  5. Skip stock preview arrows    : 0x400358B8 -> nop
+  6. Hook C (Cinema HUD Overlay)  : 0x400358CC -> b cinema_on_osd_draw
 
-Code cave: verified 0-xref unreachable UART cmd_sd zone 0x403C3900..0x403C52A0 (6,560 B).
+Two verified 0-caller dead UART cmd_sd caves:
+  - Primary cave   : 0x403C3900..0x403C52A0 (6,560 B) — core cinema engine + trampolines
+  - Secondary cave : 0x403C2D00..0x403C37A0 (2,720 B) — .text.dng direct Adobe DNG 1.4 encoder
 """
 import os
 import struct
@@ -23,27 +26,29 @@ STOCK_BRN = (
     "AKASO_V50 Pro_20181205_V6/AKASO_V50 Pro_20181205_V6/SPHOST.BRN"
 )
 SRC_C = "firmware/src/cinema_raw.c"
-OUT_DIR = "firmware/builds/V6_CINEMA_02"
+OUT_DIR = "firmware/builds/V6_CINEMA_03"
 OBJ_O = os.path.join(OUT_DIR, "cinema_raw.o")
 OUT_BRN = os.path.join(OUT_DIR, "SPHOST.BRN")
-BUILD_VER = b"TJT12052018_C2\x00"
+BUILD_VER = b"TJT12052018_C3\x00"
 
 VA_VERSION_STR      = 0x407C94EB
-VA_HOOK_KEY         = 0x4003251C  # cmp r5, r3 inside appVideoViewKeyHandler
-VA_HOOK_KEY_CONT    = 0x40032520  # beq #0x400325dc
-VA_HOOK_SHUTTER     = 0x400325D0  # movw r0, #0x202
+VA_HOOK_KEY         = 0x4003251C
+VA_HOOK_KEY_CONT    = 0x40032520
+VA_HOOK_SHUTTER     = 0x400325D0
 VA_VIDEOREC_CONT    = 0x400325F8
 VA_VIDEOPV_EPILOGUE = 0x400326C4
-VA_HOOK_FRAME       = 0x40401D70  # bl fsSimpleWrite (0x405C238C)
-VA_SKIP_STOCK_TP    = 0x400358B8  # bl 0x40041db8 (stock arrows + old touchboxes -> NOP)
-VA_HOOK_OSD         = 0x400358CC  # b appOsd_GfxRefreshSet (0x400159F4)
+VA_HOOK_FRAME       = 0x40401D70
+VA_SKIP_STOCK_TP    = 0x400358B8
+VA_HOOK_OSD         = 0x400358CC
 
-VA_SD_CAP_1         = 0x40001518  # movweq r0, #0x6440 -> #0xD0C0
-VA_SD_CAP_2         = 0x4000154C  # movw   r3, #0x6480 -> #0xD0C0
-VA_SD_CAP_3         = 0x40001554  # moveq  r0, #0x6400 -> #0xD0C0
+VA_SD_CAP_1         = 0x40001518
+VA_SD_CAP_2         = 0x4000154C
+VA_SD_CAP_3         = 0x40001554
 
-VA_CAVE_START       = 0x403C3900
-VA_CAVE_END         = 0x403C52A0  # 6,560 bytes
+VA_CAVE1_START      = 0x403C3900
+VA_CAVE1_END        = 0x403C52A0  # 6,560 B
+VA_CAVE2_START      = 0x403C2D00
+VA_CAVE2_END        = 0x403C37A0  # 2,720 B (0x403C37A0..0x403C3900 untouched!)
 
 
 def enc_b(pc, target, link=False, cond=0xE):
@@ -83,8 +88,8 @@ def enc_cmp_reg(rn, rm, cond=0xE):
     return (cond << 28) | 0x01500000 | (rn << 16) | rm
 
 
-def link_elf32_arm(obj_path, base_va):
-    """Deterministic ELF32 ARM32 static linker for a single freestanding .o file."""
+def link_elf32_arm_dual(obj_path, base1_va, base2_va):
+    """Deterministic dual-cave ELF32 ARM32 static linker (.text.dng -> cave2, rest -> cave1)."""
     data = open(obj_path, "rb").read()
     assert data[:4] == b"\x7fELF" and data[4] == 1 and data[5] == 1, "Need ELF32 LE"
     e_shoff, = struct.unpack_from("<I", data, 32)
@@ -118,19 +123,30 @@ def link_elf32_arm(obj_path, base_va):
             raise RuntimeError(f"Unexpected NOBITS section {sh['name']} ({sh['sh_size']} B) — move into CinemaState!")
 
     sec_va = {}
-    blob = bytearray()
-    cur_va = base_va
+    sec_cave = {}
+    blob1 = bytearray()
+    blob2 = bytearray()
+    cur1, cur2 = base1_va, base2_va
+
     for sh in alloc_secs:
         align = max(4, sh["sh_addralign"])
-        while cur_va % align != 0:
-            blob.append(0)
-            cur_va += 1
-        sec_va[sh["idx"]] = cur_va
-        blob.extend(data[sh["sh_offset"]:sh["sh_offset"] + sh["sh_size"]])
-        cur_va += sh["sh_size"]
-    while len(blob) % 4 != 0:
-        blob.append(0)
-        cur_va += 1
+        if sh["name"].startswith(".text.dng") or sh["name"].startswith(".rodata.write_native_dng"):
+            while cur2 % align != 0:
+                blob2.append(0); cur2 += 1
+            sec_va[sh["idx"]] = cur2
+            sec_cave[sh["idx"]] = 2
+            blob2.extend(data[sh["sh_offset"]:sh["sh_offset"] + sh["sh_size"]])
+            cur2 += sh["sh_size"]
+        else:
+            while cur1 % align != 0:
+                blob1.append(0); cur1 += 1
+            sec_va[sh["idx"]] = cur1
+            sec_cave[sh["idx"]] = 1
+            blob1.extend(data[sh["sh_offset"]:sh["sh_offset"] + sh["sh_size"]])
+            cur1 += sh["sh_size"]
+
+    while len(blob1) % 4 != 0: blob1.append(0); cur1 += 1
+    while len(blob2) % 4 != 0: blob2.append(0); cur2 += 1
 
     symtab_sh = next(sh for sh in shdrs if sh["sh_type"] == 2)
     strtab_off = shdrs[symtab_sh["sh_link"]]["sh_offset"]
@@ -148,6 +164,10 @@ def link_elf32_arm(obj_path, base_va):
         if target_sec not in sec_va:
             continue
         t_base_va = sec_va[target_sec]
+        cave_id = sec_cave[target_sec]
+        blob = blob2 if cave_id == 2 else blob1
+        c_base = base2_va if cave_id == 2 else base1_va
+
         for off in range(sh["sh_offset"], sh["sh_offset"] + sh["sh_size"], 8):
             r_offset, r_info = struct.unpack_from("<II", data, off)
             r_type = r_info & 0xFF
@@ -157,7 +177,7 @@ def link_elf32_arm(obj_path, base_va):
                 raise RuntimeError(f"Undefined external symbol in cinema_raw.c: {sym['name']!r}")
             S = sym["va"]
             P = t_base_va + r_offset
-            b_off = P - base_va
+            b_off = P - c_base
             w, = struct.unpack_from("<I", blob, b_off)
 
             if r_type in (28, 29, 1):
@@ -188,13 +208,13 @@ def link_elf32_arm(obj_path, base_va):
                 val = ((S + A) >> 16) & 0xFFFF
                 w = (w & 0xFFF0F000) | (((val >> 12) & 0xF) << 16) | (val & 0xFFF)
                 struct.pack_into("<I", blob, b_off, w)
-            elif r_type == 40:  # R_ARM_V4BX
+            elif r_type == 40:
                 pass
             else:
                 raise RuntimeError(f"Unsupported ARM reloc type {r_type} for {sym['name']} @ 0x{P:x}")
 
     exports = {s["name"]: s["va"] for s in syms if s["name"] and s["va"] is not None}
-    return bytes(blob), exports
+    return bytes(blob1), bytes(blob2), exports
 
 
 def main():
@@ -210,58 +230,47 @@ def main():
     print("Compiling:", " ".join(cmd))
     subprocess.run(cmd, check=True)
 
-    # Reserve two trampolines at VA_CAVE_START:
-    #   1. shutter_trampoline (7 insns = 28 B)
-    #   2. key_trampoline     (10 insns = 40 B)
-    shutter_tramp_va = VA_CAVE_START
+    shutter_tramp_va = VA_CAVE1_START
     shutter_tramp_sz = 7 * 4
     key_tramp_va = shutter_tramp_va + shutter_tramp_sz
     key_tramp_sz = 10 * 4
-    code_va = key_tramp_va + key_tramp_sz
+    code1_va = key_tramp_va + key_tramp_sz
 
-    code_blob, exports = link_elf32_arm(OBJ_O, code_va)
+    blob1, blob2, exports = link_elf32_arm_dual(OBJ_O, code1_va, VA_CAVE2_START)
     va_on_shutter = exports["cinema_on_shutter"]
     va_on_frame   = exports["cinema_on_raw_frame"]
     va_on_key     = exports["cinema_on_key"]
     va_on_osd     = exports["cinema_on_osd_draw"]
 
-    total_end = code_va + len(code_blob)
-    cave_cap = VA_CAVE_END - VA_CAVE_START
-    used = total_end - VA_CAVE_START
-    print(f"Linked cinema_raw.o: {len(code_blob)} B (+ {shutter_tramp_sz + key_tramp_sz} B trampolines = {used}/{cave_cap} B)")
+    used1 = (code1_va + len(blob1)) - VA_CAVE1_START
+    cap1  = VA_CAVE1_END - VA_CAVE1_START
+    used2 = len(blob2)
+    cap2  = VA_CAVE2_END - VA_CAVE2_START
+
+    print(f"Linked cinema_raw.o:")
+    print(f"  Cave 1 (core) : {used1} / {cap1} B ({100.0*used1/cap1:.1f}%) @ 0x{VA_CAVE1_START:08x}")
+    print(f"  Cave 2 (.dng) : {used2} / {cap2} B ({100.0*used2/cap2:.1f}%) @ 0x{VA_CAVE2_START:08x}")
     print(f"  cinema_on_key       @ 0x{va_on_key:08x}")
     print(f"  cinema_on_shutter   @ 0x{va_on_shutter:08x}")
     print(f"  cinema_on_raw_frame @ 0x{va_on_frame:08x}")
     print(f"  cinema_on_osd_draw  @ 0x{va_on_osd:08x}")
-    assert total_end <= VA_CAVE_END, f"Cave overflow! {used} > {cave_cap}"
+    assert used1 <= cap1, f"Cave 1 overflow! {used1} > {cap1}"
+    assert used2 <= cap2, f"Cave 2 overflow! {used2} > {cap2}"
 
-    # Trampoline 1: Shutter hook @ 0x400325D0
     shutter_tramp_insns = [
         enc_b(shutter_tramp_va + 0, va_on_shutter, link=True),
         enc_cmp_imm(0, 0),
-        enc_b(shutter_tramp_va + 8, VA_VIDEOPV_EPILOGUE, link=False, cond=0x1),  # bne handled
+        enc_b(shutter_tramp_va + 8, VA_VIDEOPV_EPILOGUE, link=False, cond=0x1),
         enc_movw(0, 0x202),
-        enc_mov_imm(1, 0x0F, rot=10),  # 0xF000
+        enc_mov_imm(1, 0x0F, rot=10),
         enc_mov_imm(2, 0),
         enc_b(shutter_tramp_va + 24, VA_VIDEOREC_CONT, link=False),
     ]
     shutter_tramp_blob = b"".join(struct.pack("<I", w) for w in shutter_tramp_insns)
 
-    # Trampoline 2: Key hook @ 0x4003251C (r4 = menu_state, r5 = msg)
-    #   0: cmp  r4, #0              ; if stock menu is open, fall through untouched!
-    #   1: bne  fallthrough (+24)
-    #   2: mov  r0, r5
-    #   3: bl   cinema_on_key
-    #   4: cmp  r0, #0
-    #   5: bne  VA_VIDEOPV_EPILOGUE ; handled!
-    # fallthrough (+24):
-    #   6: movw r3, #0x1036         ; restore r3 = 0xF1001036
-    #   7: movt r3, #0xF100
-    #   8: cmp  r5, r3              ; original instruction @ 0x4003251C
-    #   9: b    VA_HOOK_KEY_CONT    ; resume at 0x40032520
     key_tramp_insns = [
         enc_cmp_imm(4, 0),
-        enc_b(key_tramp_va + 4, key_tramp_va + 24, link=False, cond=0x1),  # bne fallthrough
+        enc_b(key_tramp_va + 4, key_tramp_va + 24, link=False, cond=0x1),
         enc_mov_reg(0, 5),
         enc_b(key_tramp_va + 12, va_on_key, link=True),
         enc_cmp_imm(0, 0),
@@ -273,7 +282,6 @@ def main():
     ]
     key_tramp_blob = b"".join(struct.pack("<I", w) for w in key_tramp_insns)
 
-    # Patch stock V6_181205 SPHOST.BRN
     brn = bytearray(open(STOCK_BRN, "rb").read())
     orig_len = len(brn)
     off3, = struct.unpack_from("<I", brn, 20 + 2 * 4)
@@ -282,7 +290,6 @@ def main():
     def va_to_brn(va):
         return off3 + (va - BASE)
 
-    # Verify original stock instructions before patching
     assert brn[va_to_brn(VA_VERSION_STR):va_to_brn(VA_VERSION_STR) + 15] == b"TJT12052018_V6\x00"
     assert struct.unpack_from("<I", brn, va_to_brn(VA_HOOK_KEY))[0] == enc_cmp_reg(5, 3)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_HOOK_SHUTTER))[0] == 0xE3000202
@@ -293,23 +300,20 @@ def main():
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_2))[0] == enc_movw(3, 0x6480, cond=0xE)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_3))[0] == 0x03A00B19
 
-    # Apply patches
     brn[va_to_brn(VA_VERSION_STR):va_to_brn(VA_VERSION_STR) + 15] = BUILD_VER
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_KEY), enc_b(VA_HOOK_KEY, key_tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_SHUTTER), enc_b(VA_HOOK_SHUTTER, shutter_tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_FRAME), enc_b(VA_HOOK_FRAME, va_on_frame, link=True))
-    struct.pack_into("<I", brn, va_to_brn(VA_SKIP_STOCK_TP), 0xE1A00000)  # NOP out stock preview arrows/touchboxes
+    struct.pack_into("<I", brn, va_to_brn(VA_SKIP_STOCK_TP), 0xE1A00000)
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_OSD), enc_b(VA_HOOK_OSD, va_on_osd, link=False))
-
-    # Unlock UHS-I SDR104 198 MHz + max pad drive (stock PLL ceiling 208000 KHz kept intact!)
     struct.pack_into("<I", brn, va_to_brn(VA_SD_CAP_1), enc_movw(0, 0xD0C0, cond=0x0))
     struct.pack_into("<I", brn, va_to_brn(VA_SD_CAP_2), enc_movw(3, 0xD0C0, cond=0xE))
     struct.pack_into("<I", brn, va_to_brn(VA_SD_CAP_3), enc_movw(0, 0xD0C0, cond=0x0))
 
-    full_cave = shutter_tramp_blob + key_tramp_blob + code_blob
-    brn[va_to_brn(VA_CAVE_START):va_to_brn(VA_CAVE_START) + len(full_cave)] = full_cave
+    full_cave1 = shutter_tramp_blob + key_tramp_blob + blob1
+    brn[va_to_brn(VA_CAVE1_START):va_to_brn(VA_CAVE1_START) + len(full_cave1)] = full_cave1
+    brn[va_to_brn(VA_CAVE2_START):va_to_brn(VA_CAVE2_START) + len(blob2)] = blob2
 
-    # Recompute exact zero-sum checksum at 0x1FC
     struct.pack_into("<I", brn, 0x1FC, 0)
     partial_sum = sum(struct.unpack_from(f"<{len(brn) // 4}I", brn, 0)) & 0xFFFFFFFF
     new_chk = (-partial_sum) & 0xFFFFFFFF
@@ -322,40 +326,20 @@ def main():
     with open(OUT_BRN, "wb") as f:
         f.write(brn)
 
-    # Mandatory ISA safety check: 0 NEON/VFP instructions anywhere in cave!
+    # Mandatory ISA safety check: 0 NEON/VFP across BOTH caves!
     md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
     neon_hits = []
-    for i in range(0, len(full_cave), 4):
-        insns = list(md.disasm(full_cave[i:i+4], VA_CAVE_START + i))
-        if insns and insns[0].mnemonic.startswith("v"):
-            neon_hits.append(f"0x{insns[0].address:08x}: {insns[0].mnemonic} {insns[0].op_str}")
+    for base_va, buf in [(VA_CAVE1_START, full_cave1), (VA_CAVE2_START, blob2)]:
+        for i in range(0, len(buf), 4):
+            insns = list(md.disasm(buf[i:i+4], base_va + i))
+            if insns and insns[0].mnemonic.startswith("v"):
+                neon_hits.append(f"0x{insns[0].address:08x}: {insns[0].mnemonic} {insns[0].op_str}")
     assert not neon_hits, f"NEON/VFP instructions found in cave! {neon_hits}"
 
     print(f"\nBuilt {OUT_BRN} ({len(brn)} bytes)")
     print(f"  Version         : {BUILD_VER.decode().rstrip(chr(0))}")
-    print(f"  Cave Usage      : {used} / {cave_cap} bytes ({100.0*used/cave_cap:.1f}%)")
     print(f"  Checksum @ 0x1FC: 0x{new_chk:08x} (whole-file u32 sum = 0x{final_sum:08x})")
-    print(f"  ISA safety check: 0 NEON/VFP instructions in cave (PASS)")
-
-    print("\n=== Hook K (Key Handler @ 0x4003251C) ===")
-    for insn in md.disasm(bytes(brn[va_to_brn(VA_HOOK_KEY)-4:va_to_brn(VA_HOOK_KEY)+8]), VA_HOOK_KEY-4):
-        print(f"  0x{insn.address:08x}: {insn.mnemonic:8s} {insn.op_str}")
-
-    print("\n=== Key Trampoline ===")
-    for insn in md.disasm(key_tramp_blob, key_tramp_va):
-        print(f"  0x{insn.address:08x}: {insn.mnemonic:8s} {insn.op_str}")
-
-    print("\n=== Hook A (Shutter @ 0x400325D0) ===")
-    for insn in md.disasm(bytes(brn[va_to_brn(VA_HOOK_SHUTTER):va_to_brn(VA_HOOK_SHUTTER)+8]), VA_HOOK_SHUTTER):
-        print(f"  0x{insn.address:08x}: {insn.mnemonic:8s} {insn.op_str}")
-
-    print("\n=== Hook B (RAW Frame @ 0x40401D70) ===")
-    for insn in md.disasm(bytes(brn[va_to_brn(VA_HOOK_FRAME):va_to_brn(VA_HOOK_FRAME)+8]), VA_HOOK_FRAME):
-        print(f"  0x{insn.address:08x}: {insn.mnemonic:8s} {insn.op_str}")
-
-    print("\n=== Hook C (Cinema HUD @ 0x400358CC) ===")
-    for insn in md.disasm(bytes(brn[va_to_brn(VA_HOOK_OSD)-4:va_to_brn(VA_HOOK_OSD)+4]), VA_HOOK_OSD-4):
-        print(f"  0x{insn.address:08x}: {insn.mnemonic:8s} {insn.op_str}")
+    print(f"  ISA safety check: 0 NEON/VFP instructions across BOTH caves (PASS)")
 
 
 if __name__ == "__main__":
