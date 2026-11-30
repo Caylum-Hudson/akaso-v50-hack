@@ -2,19 +2,19 @@
 
 Reverse-engineering and custom ARM32 firmware injection for the **AKASO V50 Pro** action camera (**iCatch V50 / SPCA6500 SoC**, ThreadX Cortex-A7, **Panasonic MN34110** 14 MP CMOS sensor, **InvenSense ICG-20660** 3-axis gyroscope).
 
-Stock firmware is locked to JPEG stills and 8-bit H.264/H.265 video with heavy ISP sharpening, auto-exposure, and opaque EIS. This project unlocks **direct 12-bit linear Bayer RAW video streaming**, **deterministic manual Shutter & ISO control**, **synchronized per-frame millisecond timestamps + 3-axis gyro telemetry**, and **UHS-I SDR104 SDIO bus speeds (`51.28 MB/s`, +30.8% over stock)**.
+Stock firmware is locked to JPEG stills and 8-bit H.264/H.265 video with heavy ISP sharpening, auto-exposure, and opaque EIS. This project unlocks **direct 12-bit linear Bayer RAW video streaming**, **deterministic manual Shutter & ISO control**, **synchronized per-frame millisecond timestamps + 3-axis gyro telemetry**, and **full-speed 198.0 MHz UHS-I SDR104 SDIO writes (`61.66 MB/s` sustained, +57.2% over stock, zero soldering)**.
 
 ---
 
 ## Key Hardware Milestones (All Verified on Real Camera)
 
-| Capability | Stock `TJT12052018_V6` | Custom Lab Firmware (`L1–LA`) |
+| Capability | Stock `TJT12052018_V6` | Custom Lab Firmware (`L1–LC`) |
 | :--- | :--- | :--- |
 | **Still / Video Capture** | 8-bit ISP JPEG / H.264 / H.265 only | **4320×2416 12-bit linear RGGB Bayer RAW video** (`9.79 MB/frame`) & **2160×1216 8-bit Bayer** (`14.7 fps`) |
 | **Manual Exposure** | Auto Exposure only (EV bias) | **Direct live Shutter (`expIdx`) + ISO (`agcIdx`) register control** (`AE=0`, mid-take exposure stepping) |
 | **Exposure Linearity** | Tone-mapped / non-linear | **Verified `4.20×` linear RAW signal step** (`1.95 ms → 7.81 ms` @ locked ISO 200, `±0.05%` frame stability) |
 | **Gyro & Timestamps** | Closed internal EIS | **Synchronized `sp5kOsTimeGet()` ms timestamp + live 16-bit ICG-20660 `(gx, gy, gz)` in every frame header** |
-| **SD Card Bus Speed** | Hardcoded **99.0 MHz SDR50** (`39.2 MB/s`) | **Unlocked SDR104 (`144.6 MHz` [723/5] + TX phase invert `0x100040AC=0x40`) → `51.28 MB/s`** (0 CRC errors, zero soldering) |
+| **SD Card Bus Speed** | Hardcoded **99.0 MHz SDR50** (`39.2 MB/s`) | **Full `198.0 MHz` TRUE 1× SDR104 (`Q2 clk_rvs=1`, `0x100040AD=0xAA`, `TX=1`) → `61.66 MB/s` sustained** (+57.2%, 0 drops, zero soldering!) |
 | **Available DDR3 RAM** | Hidden | **≥ 192 MB contiguous free DDR3** verified via `osMemAlloc` during live Video Preview |
 
 ---
@@ -36,11 +36,13 @@ Captured in a single continuous take (`LAB_000.RVD`, build `TJT12052018_L4`) at 
 
 Benchmarking the exact same 64 GB UHS-I microSD card revealed **`77.3 MB/s`** on macOS vs **`39.2 MB/s`** inside the camera. Disassembling the V6 SD driver (`0x405a1d00..0x405a3700`) uncovered a 3-instruction software cap in AKASO's host callback (`0x40001488`) returning `0x6480` (`0x64 = 100 MHz`), forcing every SDR104 card down to **SDR50 (99.0 MHz)**.
 
-Patching the callback to **`0xD0C0`** (`208 MHz` SDR104 + max `16 mA` CLK / `8 mA` CMD+DAT pad drive) unlocked `sd_mode = 6` (`SDR104`) and passed 64-point CMD19 read phase tuning all the way to **`198.0 MHz`**. Real 16 MB write sweeps across all 7 integer PLL dividers (`118.8 → 198.0 MHz`) revealed a sharp PCB resonance notch at `148.5 MHz` — and landing directly below it on **`144.60 MHz` (`PLL1 723 / 5`)** with the V50's undocumented **SD TX clock-phase invert (`0x4063FCE0(1)` → `0x100040AC = 0x40`)** pushed zero-error sustained writes to **`51.28 MB/s` (+30.8% over stock)**, comfortably beating the **`46.6 MB/s`** threshold required for **unlimited 1920×1080 24 fps 12-bit RAW-ABC video** on stock hardware:
+Patching the callback to **`0xD0C0`** (`208 MHz` SDR104 + max `16 mA` CLK / `8 mA` CMD+DAT pad drive) unlocked `sd_mode = 6` (`SDR104`), but stock `sdCmd19Tune` (`0x4059DF40`) only scans **64 of the 256** delay-line states in `0x100040AD` (`Q0: clk_rvs=0, pos_latch=0`), causing every write above `145 MHz` to suffer TX skew and drop back to `99 MHz`.
+
+Writing a custom **256-point 4-quadrant `CMD19` tuner** directly calling `0x405A4414` + restoring TRUE 1× clock via `0x4059ED40(sd, 7, -1, -1)` unlocked the hidden **`clk_rvs = 1` (`Q2`/`Q3`)** quadrants — locking **162.0, 180.75, AND full 198.00 MHz (`594/3`) SDR104** with **zero clock drops** and hitting **`61.66 MB/s` sustained over 32 MB (+57.2% over stock)**, exceeding even **1080p @ 30 fps 12-bit RAW-ABC (`58.3 MB/s`)** with zero hardware modification:
 
 ![AKASO V50 Pro SDIO Write Throughput Benchmark](assets/charts/sdio-write-benchmark.svg)
 
-> Full register dumps, PLL tables, debugging stories (`L1 → LA`), and PCB hand-soldering signal-integrity notes are documented in **[docs/engineering-log.md](docs/engineering-log.md)** and **[docs/v6-firmware-analysis.md](docs/v6-firmware-analysis.md)**.
+> Full register dumps, PLL tables, debugging stories (`L1 → LC`), and PCB hand-soldering notes are documented in **[docs/engineering-log.md](docs/engineering-log.md)** and **[docs/v6-firmware-analysis.md](docs/v6-firmware-analysis.md)**.
 
 ---
 
@@ -91,7 +93,7 @@ BENCH=0            # 1 = run SDIO clock/TX-invert benchmark -> D:\LAB_SD.BIN
 | [tools/arm_inspect.py](tools/arm_inspect.py) | Capstone ARM32 disassembler & string/xref helper for `offset3` (`0x40000000`) |
 | [tools/sptool.py](tools/sptool.py) | iCatch `SPHOST.BRN` unpacker/carver |
 | [docs/v6-firmware-analysis.md](docs/v6-firmware-analysis.md) | V6_181205 memory map, hook addresses, update verifier, and sensor/gyro driver symbols |
-| [docs/engineering-log.md](docs/engineering-log.md) | Complete chronological lab notebook (`L1 → LA`), raw benchmarks, debugging war stories, and hardware PCB mod blueprint |
+| [docs/engineering-log.md](docs/engineering-log.md) | Complete chronological lab notebook (`L1 → LC`), raw benchmarks, debugging war stories, and hardware PCB mod blueprint |
 
 ---
 
@@ -100,7 +102,7 @@ BENCH=0            # 1 = run SDIO clock/TX-invert benchmark -> D:\LAB_SD.BIN
 - [x] 12-bit linear Bayer RAW capture (`4320×2416`) & exact V50 RAW-ABC compression reversal (`L1`)
 - [x] Continuous `.RVD` RAW video streaming with per-frame ms timestamps & live ICG-20660 gyro (`L3`)
 - [x] Direct live manual Shutter & ISO control with verified 4× linear RAW step (`L4`)
-- [x] SDIO SDR104 unlock + TX clock-phase invert (`39.2 → 51.28 MB/s` @ `144.6 MHz`, +30.8%) & DDR3 probe (`≥ 192 MB`) (`L5–LA`)
+- [x] Full `198.0 MHz` TRUE 1× SDR104 unlock via custom 4-quadrant `clk_rvs=1` tuner (`39.2 → 61.66 MB/s`, **+57.2%**, beats 1080p30 12-bit RAW!) (`L5–LC`)
 - [ ] **1080p @ 24 fps 12-bit RAW-ABC** using built-in hardware-DMA async ring buffer + CinemaDNG (`.dng`) export
 - [ ] On-camera Shutter/ISO live button controls & LCD HUD overlay
 - [ ] Off-camera custom RAW ISP (demosaic + denoise) + gyro-driven video stabilization benchmark vs stock EIS

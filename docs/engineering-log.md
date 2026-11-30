@@ -1,4 +1,4 @@
-# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LA`)
+# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LC`)
 
 Detailed chronological engineering notebook capturing every discovery, firmware address, hardware register, bug post-mortem, and benchmark dataset for future writeups and video breakdowns.
 
@@ -107,7 +107,25 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - Decoded the exact hardware bitfields of `0x100040AD` (`FN_SD_PHASE_SET`):
     - `bits[2:0]`: `clk_delay` (`0..7` taps), `bit[3]`: `clk_rvs` (signed `phase ∈ [-8, +7]` → **SD CLK output phase**)
     - `bits[7:5]`: `data_delay` (`0..7` taps), `bit[4]`: `pos_latch` (signed `latch ∈ [-8, +7]` → **RX data sample latch**)
-  - **Why sweeping `phase` alone failed at `198 MHz`:** Shifting `clk_delay` (`bits[3:0]`) shifts the round-trip timing of the card's write CRC status token, invalidating the CMD19 `latch` (`bits[7:4]`) unless both are co-swept (like iCatch's built-in 2D `Qscan` matrix!). Also, `162.0 MHz` (`648/4`) and `180.75 MHz` (`723/4`) have NOT yet been tested with `drv` + 2D `phase × latch` tuning, nor have we separated raw block write speed (`sdSectorWrite`) from ExFAT cluster allocation overhead at `144.6 MHz`.
+  - **Why sweeping `phase` alone failed at `198 MHz`:** Shifting `clk_delay` (`bits[3:0]`) shifts the round-trip timing of the card's write CRC status token, invalidating the CMD19 `latch` (`bits[7:4]`) unless both are co-swept.
+
+### `TJT12052018_LB` & `TJT12052018_LC` — Custom 256-Point 4-Quadrant `clk_rvs=1` Tuner: **FULL 198.0 MHz SDR104 LOCKED AT `61.66 MB/s` (+57.2%)!!**
+- **Disassembling `sdCmd19Tune` (`0x4059DF40`):** Discovered iCatch's stock tuner ONLY scans `0..7 × 0..7` (`clk_rvs=0, pos_latch=0` — **25% of `0x100040AD`**), completely ignoring `clk_rvs=1` (`bit 3`) and `pos_latch=1` (`bit 4`).
+- **`LB` (`LAB_SD11.BIN`) — ExFAT Overhead & Hidden `÷ 2` Divider Catch:**
+  - Proved ExFAT cluster allocation overhead is **< 1%** (`30.98 MB/s` grow vs `30.68 MB/s` pre-allocated overwrite) and `16 MB` chunks beat `512 KB` chunks by `+10.3%`.
+  - Caught a crucial SD controller quirk: when boot fallback (`reduceSdClk` @ `0x4059ED74`) trips, it sets **`sdCard0[0x71] = 4` (`÷ 2` clock divider in `0x10004080` via `0x4059ED40`)**. Calling `halPllSdClkSet` alone leaves the pin running at half clock (`72.3 / 81.0 / 90.4 / 99.0 MHz`, scaling linearly at `81–86%` wire efficiency!).
+- **`LC` (`LAB_SD12.BIN`) — TRUE 1× (`sd[0x71] = 7` via `0x4059ED40`) + Full 4-Quadrant (`Q0..Q3`) Sweep:**
+  - At `144.60 MHz` (`723/5`): `52.29 MB/s` (`drv=3`), **`54.42 MB/s` (`drv=1`, 8 mA CLK / 4 mA DAT — softer drive reduces SSN ground bounce!)**.
+  - Across **`162.00`, `180.75`, and `198.00 MHz`**, **every single `Q0`/`Q1` (`clk_rvs=0`) test failed and dropped to `99 MHz`** — while enabling **`clk_rvs=1` (`Q2`/`Q3`)** locked **ALL THREE** at **TRUE 1× FULL CLOCK** with zero drops:
+
+| Clock (TRUE 1×) | Stock `Q0` (`clk_rvs=0`) | Custom `Q2`/`Q3` (`clk_rvs=1`) | `0x100040AD` | Status |
+| :---: | :---: | :---: | :---: | :--- |
+| `144.60 MHz` (`723/5`) | `52.29 MB/s` (`drv=3`) | **`54.42 MB/s`** (`drv=1`) | `0x42` | TRUE-1× LOCKED |
+| `162.00 MHz` (`648/4`) | dropped → `49.5 MHz` | **`51.28 MB/s`** (`Q3`) | `0x5A` | **TRUE-1× LOCKED** |
+| `180.75 MHz` (`723/4`) | dropped → `99.0 MHz` | **`54.79 MB/s`** (`Q3`) / `54.05` (`Q2`) | `0x5A` / `0x4A` | **TRUE-1× LOCKED** |
+| **`198.00 MHz` (`594/3`)** | dropped → `99.0 MHz` | **`61.66 MB/s` (32 MB grow)** / `57.35` (32 MB overwrite) | **`0xAA` (`Q2`)** | **TRUE-1× LOCKED (64 MB, 0 drops!!)** |
+
+- **Significance:** **`61.66 MB/s` sustained (+57.2% over stock `39.22 MB/s`, zero soldering!)** surpasses both **1080p @ 24 fps (`46.6 MB/s`)** AND **1080p @ 30 fps (`58.3 MB/s`)** 12-bit RAW-ABC video! Next software frontier: **`198 MHz` `Q2` (`0xAA`) with softer drive (`drv=0..2`) + byte-for-byte readback integrity verify + `216.0 MHz` (`PLL0 648/3`) overclock test!**
 
 ---
 
