@@ -31,6 +31,7 @@ VA_HOOK_FRAME = 0x40401D70
 VA_SD_CAP_1 = 0x40001518  # movweq r0, #0x6440 -> movweq r0, #0xd0c0 (208 MHz SDR104 + max 16mA drive)
 VA_SD_CAP_2 = 0x4000154C  # movw   r3, #0x6480 -> movw   r3, #0xd0c0
 VA_SD_CAP_3 = 0x40001554  # moveq  r0, #0x6400 -> movweq r0, #0xd0c0
+VA_SD_PLL_MAX = 0x405FA9E0  # literal pool u32 208000 KHz inside halPllSdClkSet -> 250000 KHz (unlocks 216 & 241 MHz!)
 
 VA_CAVE_START = 0x403C3900
 VA_CAVE_END = 0x403C52A0  # 6,560 bytes verified 0 incoming B/BLs (unreachable UART cmd_sd shell handlers)
@@ -244,15 +245,18 @@ def main():
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_1))[0] == enc_movw(0, 0x6440, cond=0x0)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_2))[0] == enc_movw(3, 0x6480, cond=0xE)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_3))[0] == 0x03A00B19  # moveq r0, #0x6400
+    assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_PLL_MAX))[0] == 208000
 
     # Apply patches
-    brn[va_to_brn(VA_VERSION_STR):va_to_brn(VA_VERSION_STR) + 15] = b"TJT12052018_LC\x00"
+    brn[va_to_brn(VA_VERSION_STR):va_to_brn(VA_VERSION_STR) + 15] = b"TJT12052018_LD\x00"
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_SHUTTER), enc_b(VA_HOOK_SHUTTER, tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_FRAME), enc_b(VA_HOOK_FRAME, va_on_frame, link=True))
     # Unlock full UHS-I SDR104 (208 MHz = 0xD0) + max pad driving strength (3 = 0xC0: 16mA CLK / 8mA CMD+DAT)
     struct.pack_into("<I", brn, va_to_brn(VA_SD_CAP_1), enc_movw(0, 0xD0C0, cond=0x0))
     struct.pack_into("<I", brn, va_to_brn(VA_SD_CAP_2), enc_movw(3, 0xD0C0, cond=0xE))
     struct.pack_into("<I", brn, va_to_brn(VA_SD_CAP_3), enc_movw(0, 0xD0C0, cond=0x0))
+    # Raise halPllSdClkSet ceiling 208000 -> 250000 KHz (unlocks 216.0 MHz [648/3] & 241.0 MHz [723/3])
+    struct.pack_into("<I", brn, va_to_brn(VA_SD_PLL_MAX), 250000)
     full_cave = tramp_blob + code_blob
     brn[va_to_brn(VA_CAVE_START):va_to_brn(VA_CAVE_START) + len(full_cave)] = full_cave
 
@@ -270,7 +274,7 @@ def main():
         f.write(brn)
 
     print(f"\nBuilt {OUT_BRN} ({len(brn)} bytes)")
-    print(f"  Version         : TJT12052018_LC")
+    print(f"  Version         : TJT12052018_LD")
     print(f"  SD Speed Unlock : 0xD0C0 (208 MHz SDR104 + max 16mA/8mA drive + CMD19 auto-tune)")
     print(f"  Checksum @ 0x1FC: 0x{new_chk:08x} (verified whole-file u32 sum = 0x{final_sum:08x})")
 
