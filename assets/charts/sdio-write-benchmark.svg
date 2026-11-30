@@ -15,8 +15,8 @@
   <rect class="bg" width="880" height="415" rx="10"/>
   <rect class="panel" x="14" y="14" width="852" height="387" rx="8"/>
 
-  <text x="34" y="42" class="title">AKASO V50 Pro SDIO Write Breakthrough: Stock 99 MHz → 198 MHz Full SDR104 (61.66 MB/s)</text>
-  <text x="34" y="60" class="sub">Real sequential writes on 64 GB ExFAT UHS-I card (Mac ceiling 77.3 MB/s) · Zero soldering · Unlocked via Q2/Q3 clk_rvs=1 (0x100040AD)</text>
+  <text x="34" y="42" class="title">AKASO V50 Pro SDIO Write Breakthrough: Stock 99 MHz → 198 MHz Full SDR104 (64.78 MB/s)</text>
+  <text x="34" y="60" class="sub">Real sequential writes on 64 GB ExFAT UHS-I card (Mac ceiling 77.3 MB/s) · Zero soldering · Bit-exact 0/268M bit errors (LE)</text>
 
   <!-- Plot area: x=62..846, y=88..308 (height 220 -> 0..80 MB/s, 2.75 px per MB/s) -->
   <line class="grid" x1="62" y1="308" x2="846" y2="308"/>
@@ -102,17 +102,17 @@
   <text x="696" y="326" class="lbl" text-anchor="middle">180.8 MHz</text>
   <text x="696" y="340" class="sub" text-anchor="middle" font-size="10">723/4 Q3 ✓</text>
 
-  <!-- 198.0 MHz (594/3): Q0 38.5 (dropped) / Q2 (clk_rvs=1, 0xAA) 61.66 MB/s 32MB LOCKED!! -->
+  <!-- 198.0 MHz (594/3): Q0 38.5 (dropped) / Q2 (clk_rvs=1, 0xC9, tx=0) 64.78 MB/s LOCKED!! -->
   <rect x="763" y="202.2" width="28" height="105.8" rx="3" fill="#388bfd" opacity="0.65"/>
   <text x="777" y="196.2" class="val" fill="#79c0ff" text-anchor="middle">38.5</text>
-  <rect x="796" y="138.4" width="28" height="169.6" rx="3" fill="#56d364"/>
-  <text x="810" y="132.0" class="val" fill="#56d364" text-anchor="middle">61.7</text>
+  <rect x="796" y="129.9" width="28" height="178.1" rx="3" fill="#56d364"/>
+  <text x="810" y="123.5" class="val" fill="#56d364" text-anchor="middle">64.8</text>
   <text x="794" y="326" class="lbl" fill="#56d364" text-anchor="middle">198.0 MHz</text>
   <text x="794" y="340" class="sub" fill="#56d364" text-anchor="middle" font-size="10">594/3 Q2 ★</text>
 
-  <!-- Highlight badge on 61.66 MB/s peak -->
-  <rect x="694" y="106" width="150" height="22" rx="4" fill="#238636" opacity="0.28" stroke="#56d364" stroke-width="1"/>
-  <text x="769" y="121" class="note" fill="#56d364" text-anchor="middle">PEAK: 61.66 MB/s (+57.2%)</text>
+  <!-- Highlight badge on 64.78 MB/s peak -->
+  <rect x="690" y="99" width="154" height="22" rx="4" fill="#238636" opacity="0.28" stroke="#56d364" stroke-width="1"/>
+  <text x="767" y="114" class="note" fill="#56d364" text-anchor="middle">PEAK: 64.78 MB/s (+65.2%)</text>
 
   <!-- Legend -->
   <g transform="translate(34, 366)">

@@ -1,4 +1,4 @@
-# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LE`)
+# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LG`)
 
 Detailed chronological engineering notebook capturing every discovery, firmware address, hardware register, bug post-mortem, and benchmark dataset for future writeups and video breakdowns.
 
@@ -149,7 +149,15 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
 - **Dedicated `PLL2` Discovery (`0x10000080..0x1000009F`):**
   - Live mux dump proved **`0x10000085` (SDIO) is the *ONLY* peripheral in the entire camera on `PLL2` (`val == 4`)!**
   - Live `PLL2` regs (`0x10000340..0x10000347`): `pre=0` (`27 MHz`), `mult=88` (`0x58`, VCO=`2,376 MHz`), `flag=0x0C` (`÷ 4` → `594.00 MHz`).
-  - Stepping `mult = 88..95` via `halPll2Set(0, mult, 0, 0x0C)` (`0x405F95F8`) steps SD clock in **exact `2.25 MHz` increments** (`198.00 → 200.25 → 202.50 → 204.75 → 207.00 → 209.25 → 211.50 → 213.75 MHz`) — hitting the exact **207–208 MHz UHS-I SDR104 spec max** without disturbing any other subsystem!
+  - Stepping `mult = 88..95` via `halPll2Set(0, mult, 0, 0x0C)` (`0x405F95F8`) steps SD clock in **exact `2.25 MHz` increments** (`198.00 → 213.75 MHz`).
+
+### `TJT12052018_LF` & `TJT12052018_LG` — Live `PLL2` Reprogram Limit & Complete Software Ceiling Map
+- Testing `halPll2Set(0, 88, 0, 0x0C)` live during Video Preview (even after parking SDIO on `PLL0` at `129.6 MHz` and keeping stock `mult=88`) stalled the camera on the subsequent SD write — proving another live preview/DMA clock domain outside `0x10000080..0x1000009F` depends on `PLL2` not being turned off (`[0x10000343]=0`) mid-preview.
+- **Final Proven Pure-Software SDIO Ceiling (All Hardware Knobs Exhausted):**
+  - **Clock:** **`198.00 MHz` (`PLL2 594 / 3`)** (`216/241 MHz` = `0/64` CMD19 hard PHY wall; live `PLL2` disable unsafe in preview)
+  - **Phase / Drive:** **`Q2` (`clk_rvs=1`, `0x100040AD = 0xC9` or `0xAA`), `drv=3` (`16 mA CLK / 8 mA DAT`), `TX=0`**
+  - **DMA / Protocol / FS:** `sdDmaMaxSectors = 2048` (exact 20-bit HW register max `0x10004190`), `CMD23 = 1`, `dcacheClean(32 MB) = 1 ms`, ExFAT overhead `< 1%`
+  - **Verified Bit-Exact Throughput:** **`64.78 MB/s` peak (16 MB)** · **`64.26 MB/s` (32 MB, `0 / 268M` bit errors)** · **`63.30 MB/s` (64 MB continuous)** · **`89.64 MB/s` readback** — **`+65.2%` over stock `39.22 MB/s`**, **`88%`** of the card's 198 MHz theoretical ceiling, with **zero soldering**, comfortably exceeding **1080p @ 30 fps 12-bit RAW-ABC (`58.3 MB/s`)**!
 
 ---
 
