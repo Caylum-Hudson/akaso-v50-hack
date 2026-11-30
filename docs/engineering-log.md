@@ -1,4 +1,4 @@
-# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LC`)
+# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LD`)
 
 Detailed chronological engineering notebook capturing every discovery, firmware address, hardware register, bug post-mortem, and benchmark dataset for future writeups and video breakdowns.
 
@@ -125,7 +125,16 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
 | `180.75 MHz` (`723/4`) | dropped → `99.0 MHz` | **`54.79 MB/s`** (`Q3`) / `54.05` (`Q2`) | `0x5A` / `0x4A` | **TRUE-1× LOCKED** |
 | **`198.00 MHz` (`594/3`)** | dropped → `99.0 MHz` | **`61.66 MB/s` (32 MB grow)** / `57.35` (32 MB overwrite) | **`0xAA` (`Q2`)** | **TRUE-1× LOCKED (64 MB, 0 drops!!)** |
 
-- **Significance:** **`61.66 MB/s` sustained (+57.2% over stock `39.22 MB/s`, zero soldering!)** surpasses both **1080p @ 24 fps (`46.6 MB/s`)** AND **1080p @ 30 fps (`58.3 MB/s`)** 12-bit RAW-ABC video! Next software frontier: **`198 MHz` `Q2` (`0xAA`) with softer drive (`drv=0..2`) + byte-for-byte readback integrity verify + `216.0 MHz` (`PLL0 648/3`) overclock test!**
+- **Significance:** **`61.66 MB/s` sustained (+57.2% over stock `39.22 MB/s`, zero soldering!)** surpasses both **1080p @ 24 fps (`46.6 MB/s`)** AND **1080p @ 30 fps (`58.3 MB/s`)** 12-bit RAW-ABC video!
+
+### `TJT12052018_LD` — **`63.75 MB/s` (`+62.5%`!)**, Hardware DMA & Silicon Overclock Wall Mapped
+- **New All-Time Genuine Hardware Record (`198.00 MHz` `Q2`, `0xAA`, `drv=3`, `tx=0`, `dma=2048`):**
+  - Turning `TX_INV` back to `0` (`0x100040AC=0x00`) when `clk_rvs=1` (`Q2`) is active boosted `198 MHz` by **`+6.4 MB/s`**: **`63.75 MB/s`** (16 MB, `251 ms`) and **`63.49 MB/s`** (32 MB, `504 ms`, **+61.9% over stock `39.22 MB/s`**, `86.3%` of the card's 198 MHz scaled ceiling!).
+  - Confirmed `drv=3` (`16 mA CLK / 8 mA DAT`) is mandatory at `198 MHz` (`drv=0..2` all fell back to `99 MHz`), and `Q2` has a clean **3-tap-wide locked write window (`0xA9, 0xAA, 0xAB`)** centered on `0xAA`.
+  - Confirmed **`CMD23 = 1`** (`sdFlags = 0x87844502`) is already active.
+- **Hard Silicon Limits Proved Directly on Hardware:**
+  - **20-Bit Hardware SD DMA Ceiling (`0x10004190`):** Bumping `sdDmaMaxSectors` (`0x408F02A4`) from `2048` (`1 MB`) to `8192`/`16384` caused the hardware DMA counter to wrap at **`1,048,576 bytes` (`0xFFFFF` = 20 bits)** — independently caught by verifying `LAB_CHK.BIN` on macOS (`first_bad = 262,144` u32 words = exact `1 MB` mark!). Stock `2048` sectors (`1 MB`) is the exact hardware maximum.
+  - **198 MHz PHY Wall (`216.0` & `241.0 MHz`):** Patching `0x405FA9E0` (`208000 → 250000 KHz`) unlocked `PLL0 648/3 = 216.0 MHz` and `PLL1 723/3 = 241.0 MHz`, both returning **`0/64` CMD19 passes** across all 4 quadrants — proving `198.00 MHz` is the hard electrical/PHY ceiling on this SoC + UHS-I card.
 
 ---
 

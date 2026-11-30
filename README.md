@@ -2,19 +2,19 @@
 
 Reverse-engineering and custom ARM32 firmware injection for the **AKASO V50 Pro** action camera (**iCatch V50 / SPCA6500 SoC**, ThreadX Cortex-A7, **Panasonic MN34110** 14 MP CMOS sensor, **InvenSense ICG-20660** 3-axis gyroscope).
 
-Stock firmware is locked to JPEG stills and 8-bit H.264/H.265 video with heavy ISP sharpening, auto-exposure, and opaque EIS. This project unlocks **direct 12-bit linear Bayer RAW video streaming**, **deterministic manual Shutter & ISO control**, **synchronized per-frame millisecond timestamps + 3-axis gyro telemetry**, and **full-speed 198.0 MHz UHS-I SDR104 SDIO writes (`61.66 MB/s` sustained, +57.2% over stock, zero soldering)**.
+Stock firmware is locked to JPEG stills and 8-bit H.264/H.265 video with heavy ISP sharpening, auto-exposure, and opaque EIS. This project unlocks **direct 12-bit linear Bayer RAW video streaming**, **deterministic manual Shutter & ISO control**, **synchronized per-frame millisecond timestamps + 3-axis gyro telemetry**, and **full-speed 198.0 MHz UHS-I SDR104 SDIO writes (`63.75 MB/s` peak / `63.49 MB/s` sustained 32 MB, +62.5% over stock, zero soldering)**.
 
 ---
 
 ## Key Hardware Milestones (All Verified on Real Camera)
 
-| Capability | Stock `TJT12052018_V6` | Custom Lab Firmware (`L1–LC`) |
+| Capability | Stock `TJT12052018_V6` | Custom Lab Firmware (`L1–LD`) |
 | :--- | :--- | :--- |
 | **Still / Video Capture** | 8-bit ISP JPEG / H.264 / H.265 only | **4320×2416 12-bit linear RGGB Bayer RAW video** (`9.79 MB/frame`) & **2160×1216 8-bit Bayer** (`14.7 fps`) |
 | **Manual Exposure** | Auto Exposure only (EV bias) | **Direct live Shutter (`expIdx`) + ISO (`agcIdx`) register control** (`AE=0`, mid-take exposure stepping) |
 | **Exposure Linearity** | Tone-mapped / non-linear | **Verified `4.20×` linear RAW signal step** (`1.95 ms → 7.81 ms` @ locked ISO 200, `±0.05%` frame stability) |
 | **Gyro & Timestamps** | Closed internal EIS | **Synchronized `sp5kOsTimeGet()` ms timestamp + live 16-bit ICG-20660 `(gx, gy, gz)` in every frame header** |
-| **SD Card Bus Speed** | Hardcoded **99.0 MHz SDR50** (`39.2 MB/s`) | **Full `198.0 MHz` TRUE 1× SDR104 (`Q2 clk_rvs=1`, `0x100040AD=0xAA`, `TX=1`) → `61.66 MB/s` sustained** (+57.2%, 0 drops, zero soldering!) |
+| **SD Card Bus Speed** | Hardcoded **99.0 MHz SDR50** (`39.2 MB/s`) | **Full `198.0 MHz` TRUE 1× SDR104 (`Q2 clk_rvs=1`, `0x100040AD=0xAA`, `drv=3`) → `63.75 MB/s` (`63.49 MB/s` 32 MB)** (+62.5%, 0 drops, zero soldering!) |
 | **Available DDR3 RAM** | Hidden | **≥ 192 MB contiguous free DDR3** verified via `osMemAlloc` during live Video Preview |
 
 ---
