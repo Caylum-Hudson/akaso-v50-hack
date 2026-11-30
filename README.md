@@ -55,9 +55,36 @@ Writing a custom **256-point 4-quadrant `CMD19` tuner** directly calling `0x405A
 
 ---
 
-## Quick Start (`LABCAP.TXT`)
+## Open CinemaRAW v1 (`TJT12052018_C1`) — Standalone Cinema Firmware
 
-Place `LABCAP.TXT` in the microSD card root to trigger Lab RAW video on **Record (Shutter)**. Delete `LABCAP.TXT` to return to stock H.264/H.265 video recording.
+No `LABCAP.TXT` required — boots straight into the redesigned **Cinema HUD** with live physical controls, 198 MHz bit-exact SDIO turbo, 60 MB async DDR3 ring-buffered RAW video, and 12-bit RAW photo capture:
+
+| Physical Button | Function (Live Preview) |
+| :--- | :--- |
+| **MODE** (front) | Cycles **`RAW VID`** (red) → **`RAW PHO`** (blue) → **`H.265`** (amber) → Stock Photo / Playback |
+| **UP** (top side) | Cycles **Shutter Speed** live (`AUTO`, `1/30`, `1/48`, `1/60`, `1/100`, `1/125`, `1/250`, `1/500`, `1/1000`, `1/2000`, `1/4000 s`) — works in standby AND mid-recording |
+| **DOWN** (bottom side) | Cycles **ISO** live (`AUTO`, `100`, `200`, `400`, `800`, `1600`, `3200`) — works in standby AND mid-recording |
+| **SHUTTER** (top) | Starts/stops **`RAW VID`** (`CIN_xxx.RVD`, 60 MB async DDR3 ring + 198 MHz SDIO + gyro), snaps **`RAW PHO`** (`RVP_xxx.RVP`, 12-bit Bayer still in ~150 ms), or records **`H.265`** with manual exposure |
+| **Touch / Menu** | 100% untouched — opens stock Video Settings anytime (switch 4K 12-bit RAW-ABC vs 1080p/2K RAW, format SD, check version) |
+
+### Building & Exporting to CinemaDNG / Adobe DNG
+
+```bash
+# Build Open CinemaRAW v1 SPHOST.BRN (0 NEON/VFP verified, 0x1FC zero-sum checksum)
+.venv/bin/python tools/build_cinema_raw.py
+
+# Convert a RAW Video (.RVD) to 16-bit CinemaDNG (.dng) sequence + MP4 preview + gyro CSV
+.venv/bin/python tools/decode_rvd.py CIN_000.RVD --dng --out-dir out_cin000
+
+# Convert a 12-bit RAW Photo (.RVP) to Adobe DNG 1.4 (.dng) + PNG preview
+.venv/bin/python tools/decode_rvd.py RVP_000.RVP --out-dir out_rvp000
+```
+
+---
+
+## Legacy Lab Harness (`LABCAP.TXT`)
+
+The original scripted benchmark/lab harness ([firmware/src/lab_v2.c](firmware/src/lab_v2.c) / [tools/build_lab_v2.py](tools/build_lab_v2.py)) remains preserved in the repo for reproducible hardware tests:
 
 ```ini
 FRAMES=20          # 1..999 frames (press Record again mid-take to stop cleanly)
@@ -70,24 +97,16 @@ KEEP_MANUAL=0      # 0 = restore AE after take, 1 = stay locked
 BENCH=0            # 1 = run SDIO clock/TX-invert benchmark -> D:\LAB_SD.BIN
 ```
 
-### Building & Decoding
-
-```bash
-# Build patched SPHOST.BRN (requires stock V6_181205 SPHOST.BRN in firmware/extracted/)
-.venv/bin/python tools/build_lab_v2.py
-
-# Decode a captured .RVD RAW video stream into PNGs + telemetry.csv (+ MP4 if ffmpeg installed)
-.venv/bin/python tools/decode_rvd.py captures/lab_v4/LAB_000.RVD --out-dir out_dir
-```
-
 ---
 
 ## Repository Structure
 
 | Path | Description |
 | :--- | :--- |
-| [firmware/src/lab_v2.c](firmware/src/lab_v2.c) | Freestanding ARM32 C firmware hooks (RAW video streamer, manual Shutter/ISO, gyro/timestamp headers, SD benchmark) |
-| [tools/build_lab_v2.py](tools/build_lab_v2.py) | Clang ARM32 compiler driver, custom ELF32 relocator, Capstone ISA safety gate, SDR104 patcher, and `0x1FC` zero-sum checksummer |
+| [firmware/src/cinema_raw.c](firmware/src/cinema_raw.c) | **Open CinemaRAW v1 (`TJT12052018_C1`)** — 198 MHz Q2 turbo, 60 MB async DDR3 RAW video ring buffer, 12-bit RAW photo, live Shutter/ISO controls, and redesigned Cinema HUD |
+| [tools/build_cinema_raw.py](tools/build_cinema_raw.py) | Clang ARM32 compiler driver, custom ELF32 relocator, 4-hook patcher (`Key`/`Shutter`/`Frame`/`OSD`), Capstone 0-NEON gate, and `0x1FC` checksummer |
+| [firmware/src/lab_v2.c](firmware/src/lab_v2.c) | Historical freestanding ARM32 lab/SDIO benchmark firmware (`L2–LJ`) |
+| [tools/build_lab_v2.py](tools/build_lab_v2.py) | Build script for the lab/benchmark harness |
 | [tools/decode_v50_raw.py](tools/decode_v50_raw.py) | Vectorized NumPy decoder for iCatch V50 RAW-ABC 12-bit Bayer compression |
 | [tools/decode_rvd.py](tools/decode_rvd.py) | `.RVD` streaming RAW video parser, exposure/gyro telemetry CSV exporter, and preview renderer |
 | [tools/arm_inspect.py](tools/arm_inspect.py) | Capstone ARM32 disassembler & string/xref helper for `offset3` (`0x40000000`) |
