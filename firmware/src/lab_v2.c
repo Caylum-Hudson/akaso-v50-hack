@@ -287,7 +287,7 @@ static void save_checkpoint(volatile uint8_t *sd, uint32_t *rep) {
     pll2_slew_mult(88);
     sd_force_1x_clk(sd, 100000, 3, 0);
     FN_SD_CMD19_TUNE(sd);
-    FN_FS_SIMPLE_WRITE("D:\\LAB_SD17.BIN", rep, 96 * sizeof(uint32_t));
+    FN_FS_SIMPLE_WRITE("D:\\LAB_SD18.BIN", rep, 96 * sizeof(uint32_t));
 }
 
 /*
@@ -319,107 +319,152 @@ int lab_on_shutter(void) {
 
     if (st->bench_mode) {
         /*
-         * Glitchless Live PLL2 Overclock + Type A (33 ohm) Strong Card Driver + Write-Phase Sweep!
-         * (LI -> D:\LAB_SD17.BIN, 96 x u32 = 384B, per-step checkpointed):
-         *   Tests mult = 88..95 (198.00, 200.25, 202.50, 204.75, 207.00, 209.25, 211.50, 213.75 MHz)
-         *   with CMD6 Group 3 = Type A (33 ohm MAX card output drive!).
-         *   At each step, scans Q2 CMD19 for optimal RX latch, then sweeps 4 TX clk_delay taps
-         *   p in {0, 1, 2, 3} (clk_rvs=1, reg = (latch | 8 | p)) with 16 MB writes!
-         *
-         *   [0..79]  : 8 steps x 10 u32:
-         *                [+0] mult, [+1] act_khz, [+2] q2_info,
-         *                [+3] best_reg, [+4] best_dt16, [+5] best_st,
-         *                [+6..+9] dt16 for p=0, p=1, p=2, p=3 (bit31 set if stayed 1x locked!)
-         *   [80..95] : Overall Winner (fastest TRUE 1x locked) 64 MB Sustained + 32 MB Bit-Exact Verify:
-         *                [80] win_mult, [81] win_clk, [82] win_reg, [83] dt_64mb, [84] st_64,
-         *                [85] dt_32w, [86] st_w, [87] dt_32r, [88] st_r,
-         *                [89] bad_words, [90] first_bad, [91] wsum, [92] rsum, [95] progress
+         * Full 16-Tap Phase Sweep (p=0..7 on Q2 [clk_rvs=1] & Q0 [clk_rvs=0]) + TX_INV(0/1)
+         * across Glitchless PLL2 Overclock Ladder: 200.25 -> 216.00 MHz (clean Type B 50 ohm!)
+         * (LJ -> D:\LAB_SD18.BIN, 96 x u32 = 384B, per-step checkpointed):
+         *   Tests mult = 90, 91, 92, 93, 94, 95, 96 (202.50, 204.75, 207.00, 209.25, 211.50, 213.75, 216.00 MHz)
+         *   Each step = 10 u32 in rep[0..69]:
+         *     [+0] mult, [+1] act_khz, [+2] q2_info, [+3] q0_info,
+         *     [+4] best_reg | (best_tx<<8) | (lock_mask<<16),  (lock_mask bits 0..7=Q2 p0..7, bits 8..15=Q0 p0..7)
+         *     [+5] best_dt4mb, [+6] best_st, [+7] dt4_tx1_at_q2center, [+8] st_tx1, [+9] dt16_confirm
+         *   rep[70..95]: Overall Winner (or 198 MHz fallback) 64 MB Sustained + 32 MB Bit-Exact PRNG Verify:
+         *     [70] win_mult, [71] win_clk, [72] win_reg, [73] win_tx,
+         *     [74] dt_64mb, [75] st_64, [76] dt_32w, [77] st_w,
+         *     [78] dt_32r, [79] st_r, [80] bad_words, [81] first_bad, [82] wsum, [83] rsum, [95] progress
          */
         uint32_t rep[96];
         for (uint32_t i = 0; i < 96; i++) rep[i] = 0;
         volatile uint8_t *sd = PTR_SD_CARD0;
-        void *cmd6_buf = *(void * volatile *)(sd + 0x44);
         *PTR_SD_DMA_MAX_SEC = 2048;
 
         void *buf = FN_OS_MEM_ALLOC(0x00800000); /* 8 MB safe contiguous DDR3 */
         if (buf) {
-            uint32_t win_mult = 88, win_clk = 198000, win_reg = 0xC9, win_dt16 = 0xFFFFFFFF;
+            uint32_t win_mult = 88, win_clk = 198000, win_reg = 0xC9, win_tx = 0;
+            uint32_t win_dt16 = 0xFFFFFFFF;
 
-            for (uint32_t step = 0; step < 8; step++) {
-                uint32_t mult = 88 + step;
+            /* Baseline 198.00 MHz (mult=88, 0xC9) 16 MB for comparison */
+            sd_force_1x_clk(sd, 200000, 3, 0);
+            FN_SD_PHASE_SET(0xC9);
+            FN_SD_TX_INV(0);
+            uint32_t dt198 = bench_write_chunks(buf, 0x01000000, 0x00800000);
+            uint32_t st198 = sd_pack_clk_state(sd);
+            if ((st198 >> 24) == 7 && (st198 & 0x00FFFFFF) == 198000 && dt198 > 0) {
+                win_dt16 = dt198;
+            }
+            rep[84] = dt198;
+            rep[85] = st198;
+
+            for (uint32_t step = 0; step < 7; step++) {
+                uint32_t mult = 90 + step; /* 202.50 .. 216.00 MHz */
                 uint32_t base = step * 10;
                 rep[base + 0] = mult;
 
-                /* Switch card output driver to Type A (33 ohm MAX) on safe 99 MHz first */
-                sd_force_1x_clk(sd, 100000, 3, 0);
-                FN_SD_CMD19_TUNE(sd);
-                FN_SD_CMD6_SWITCH(sd, 3, 1, cmd6_buf); /* Group 3 = 1: Type A 33 ohm! */
-
-                /* Lock PLL2/3 (198 MHz) then glitchlessly slew 0x10000342 to mult */
+                /* Select PLL2/3 at 198 MHz first, then glitchlessly slew 0x10000342 to mult! */
                 sd_force_1x_clk(sd, 200000, 3, 0);
                 pll2_slew_mult(mult);
                 uint32_t act = FN_SD_CLK_GET();
                 rep[base + 1] = act;
 
-                /* Scan Q2 CMD19 at nudged clock to get clean RX latch nibble */
                 uint32_t q2 = scan_quadrant_cmd19(sd, 2);
+                uint32_t q0 = scan_quadrant_cmd19(sd, 0);
                 rep[base + 2] = q2;
-                uint32_t q2_cnt = q2 & 0xFF;
-                uint32_t base_latch = (q2_cnt > 0) ? ((q2 >> 8) & 0xF0) : 0xA0;
+                rep[base + 3] = q0;
 
-                uint32_t s_best_dt = 0xFFFFFFFF, s_best_reg = base_latch | 0x0A, s_best_st = 0;
-                if (q2_cnt > 0) {
-                    /* Sweep 4 TX clk_delay taps p=0..3 (with clk_rvs=1) + 16 MB write each! */
-                    for (uint32_t p = 0; p < 4; p++) {
-                        uint32_t treg = base_latch | 0x08 | p;
-                        sd_force_1x_clk(sd, mult * 2250 + 100, 3, 0);
-                        FN_SD_PHASE_SET(treg);
-                        FN_SD_TX_INV(0);
-                        uint32_t dt = bench_write_chunks(buf, 0x01000000, 0x00800000); /* 16 MB */
-                        uint32_t st_aft = sd_pack_clk_state(sd);
-                        uint32_t locked = ((st_aft >> 24) == 7 && (st_aft & 0x00FFFFFF) == act && dt > 0) ? 1 : 0;
-                        rep[base + 6 + p] = (dt & 0x7FFFFFFF) | (locked << 31);
-                        if (locked && dt < s_best_dt) {
-                            s_best_dt  = dt;
-                            s_best_reg = treg;
-                            s_best_st  = st_aft;
+                uint32_t l2 = ((q2 & 0xFF) > 0) ? ((q2 >> 8) & 0xF0) : 0xA0;
+                uint32_t l0 = ((q0 & 0xFF) > 0) ? ((q0 >> 8) & 0xF0) : 0xA0;
+
+                uint32_t s_best_dt = 0xFFFFFFFF, s_best_reg = 0, s_best_tx = 0, s_best_st = 0;
+                uint32_t lock_mask = 0;
+
+                /* Sweep ALL 8 taps p=0..7 in Q2 (clk_rvs=1) AND ALL 8 taps p=0..7 in Q0 (clk_rvs=0)! */
+                for (uint32_t idx16 = 0; idx16 < 16; idx16++) {
+                    uint32_t is_q0 = (idx16 >> 3) & 1;
+                    uint32_t p     = idx16 & 7;
+                    if (is_q0 && (q0 & 0xFF) == 0) continue;
+                    if (!is_q0 && (q2 & 0xFF) == 0) continue;
+                    uint32_t treg = is_q0 ? (l0 | p) : (l2 | 0x08 | p);
+
+                    /* Re-lock PLL2/3 1x cleanly (note: mult=96 uses 200000+slew so PLL2 stays muxed!) */
+                    pll2_slew_mult(88);
+                    sd_force_1x_clk(sd, 200000, 3, 0);
+                    pll2_slew_mult(mult);
+                    FN_SD_PHASE_SET(treg);
+                    FN_SD_TX_INV(0);
+
+                    uint32_t dt = bench_write_chunks(buf, 0x00400000, 0x00400000); /* fast 4 MB probe */
+                    uint32_t st_aft = sd_pack_clk_state(sd);
+                    if ((st_aft >> 24) == 7 && (st_aft & 0x00FFFFFF) == act && dt > 0) {
+                        lock_mask |= (1u << idx16);
+                        if (dt < s_best_dt) {
+                            s_best_dt = dt; s_best_reg = treg; s_best_tx = 0; s_best_st = st_aft;
                         }
                     }
                 }
-                rep[base + 3] = s_best_reg;
-                rep[base + 4] = (s_best_dt < 0xFFFFFFFF) ? s_best_dt : 0;
-                rep[base + 5] = s_best_st;
 
-                if (s_best_dt < win_dt16) {
-                    win_dt16 = s_best_dt;
-                    win_mult = mult;
-                    win_clk  = act;
-                    win_reg  = s_best_reg;
+                /* Also test TX_INV=1 at Q2 CMD19 center */
+                if ((q2 & 0xFF) > 0) {
+                    uint32_t q2reg = (q2 >> 8) & 0xFF;
+                    pll2_slew_mult(88);
+                    sd_force_1x_clk(sd, 200000, 3, 0);
+                    pll2_slew_mult(mult);
+                    FN_SD_PHASE_SET(q2reg);
+                    FN_SD_TX_INV(1);
+                    uint32_t dt = bench_write_chunks(buf, 0x00400000, 0x00400000);
+                    uint32_t st_aft = sd_pack_clk_state(sd);
+                    rep[base + 7] = dt;
+                    rep[base + 8] = st_aft;
+                    if ((st_aft >> 24) == 7 && (st_aft & 0x00FFFFFF) == act && dt > 0 && dt < s_best_dt) {
+                        s_best_dt = dt; s_best_reg = q2reg; s_best_tx = 1; s_best_st = st_aft;
+                    }
                 }
 
-                rep[80] = win_mult;
-                rep[81] = win_clk;
-                rep[82] = win_reg;
+                /* If ANY tap locked at this overclock MHz, immediately confirm with 16 MB write! */
+                uint32_t dt16 = 0;
+                if (s_best_dt < 0xFFFFFFFF) {
+                    pll2_slew_mult(88);
+                    sd_force_1x_clk(sd, 200000, 3, s_best_tx);
+                    pll2_slew_mult(mult);
+                    FN_SD_PHASE_SET(s_best_reg);
+                    FN_SD_TX_INV(s_best_tx);
+                    dt16 = bench_write_chunks(buf, 0x01000000, 0x00800000);
+                    uint32_t st16 = sd_pack_clk_state(sd);
+                    if ((st16 >> 24) == 7 && (st16 & 0x00FFFFFF) == act && dt16 > 0 && dt16 < win_dt16) {
+                        win_dt16 = dt16;
+                        win_mult = mult;
+                        win_clk  = act;
+                        win_reg  = s_best_reg;
+                        win_tx   = s_best_tx;
+                    }
+                }
+
+                rep[base + 4] = (s_best_reg & 0xFF) | ((s_best_tx & 0xFF) << 8) | (lock_mask << 16);
+                rep[base + 5] = (s_best_dt < 0xFFFFFFFF) ? s_best_dt : 0;
+                rep[base + 6] = s_best_st;
+                rep[base + 9] = dt16;
+
+                rep[70] = win_mult;
+                rep[71] = win_clk;
+                rep[72] = win_reg;
+                rep[73] = win_tx;
                 rep[95] = 1 + step;
                 save_checkpoint(sd, rep);
             }
 
             /* ---- Final Verification at Overall Fastest Locked Clock (64 MB + 32 MB Bit-Exact PRNG) ---- */
-            sd_force_1x_clk(sd, 100000, 3, 0);
-            FN_SD_CMD19_TUNE(sd);
-            FN_SD_CMD6_SWITCH(sd, 3, 1, cmd6_buf); /* Type A 33 ohm */
-            sd_force_1x_clk(sd, 200000, 3, 0);
+            pll2_slew_mult(88);
+            sd_force_1x_clk(sd, 200000, 3, win_tx);
             pll2_slew_mult(win_mult);
             FN_SD_PHASE_SET(win_reg);
-            FN_SD_TX_INV(0);
+            FN_SD_TX_INV(win_tx);
 
-            rep[83] = bench_write_chunks(buf, 0x04000000, 0x00800000); /* 64 MB continuous */
-            rep[84] = sd_pack_clk_state(sd);
+            rep[74] = bench_write_chunks(buf, 0x04000000, 0x00800000); /* 64 MB continuous */
+            rep[75] = sd_pack_clk_state(sd);
 
-            /* Re-assert winning config for 32 MB PRNG write + RAM wipe + readback check */
-            sd_force_1x_clk(sd, win_mult * 2250 + 100, 3, 0);
+            pll2_slew_mult(88);
+            sd_force_1x_clk(sd, 200000, 3, win_tx);
+            pll2_slew_mult(win_mult);
             FN_SD_PHASE_SET(win_reg);
-            FN_SD_TX_INV(0);
+            FN_SD_TX_INV(win_tx);
 
             uint32_t *wbuf = (uint32_t *)buf;
             uint32_t rng = 0xA5A51234;
@@ -436,9 +481,9 @@ int lab_on_shutter(void) {
                     wbuf[0] = 0xC0DE0000 | c;
                     wsum += FN_FS_WRITE(wfd, buf, 0x00800000);
                 }
-                rep[85] = FN_OS_TIME_GET() - t0;
-                rep[86] = sd_pack_clk_state(sd);
-                rep[91] = wsum;
+                rep[76] = FN_OS_TIME_GET() - t0;
+                rep[77] = sd_pack_clk_state(sd);
+                rep[82] = wsum;
                 FN_FS_CLOSE(wfd);
             }
 
@@ -460,11 +505,11 @@ int lab_on_shutter(void) {
                         }
                     }
                 }
-                rep[87] = t_read;
-                rep[88] = sd_pack_clk_state(sd);
-                rep[89] = bad;
-                rep[90] = first_bad;
-                rep[92] = rsum;
+                rep[78] = t_read;
+                rep[79] = sd_pack_clk_state(sd);
+                rep[80] = bad;
+                rep[81] = first_bad;
+                rep[83] = rsum;
                 FN_FS_CLOSE(rfd);
             }
 
@@ -551,7 +596,7 @@ uint32_t lab_on_raw_frame(const char *path, const void *buf, uint32_t size) {
             uint32_t *p = (uint32_t *)&fhdr;
             for (int k = 0; k < 16; k++) p[k] = 0;
             copy_bytes(fhdr.magic, "V50LAB02", 8);
-            copy_bytes(fhdr.build, "TJT12052018_LI", 14);
+            copy_bytes(fhdr.build, "TJT12052018_LJ", 14);
             fhdr.req_frames  = st->req_frames;
             fhdr.ae_mode     = st->ae_mode;
             fhdr.exp1        = st->exp1;
