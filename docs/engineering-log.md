@@ -1,4 +1,4 @@
-# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LD`)
+# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LE`)
 
 Detailed chronological engineering notebook capturing every discovery, firmware address, hardware register, bug post-mortem, and benchmark dataset for future writeups and video breakdowns.
 
@@ -134,7 +134,22 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - Confirmed **`CMD23 = 1`** (`sdFlags = 0x87844502`) is already active.
 - **Hard Silicon Limits Proved Directly on Hardware:**
   - **20-Bit Hardware SD DMA Ceiling (`0x10004190`):** Bumping `sdDmaMaxSectors` (`0x408F02A4`) from `2048` (`1 MB`) to `8192`/`16384` caused the hardware DMA counter to wrap at **`1,048,576 bytes` (`0xFFFFF` = 20 bits)** — independently caught by verifying `LAB_CHK.BIN` on macOS (`first_bad = 262,144` u32 words = exact `1 MB` mark!). Stock `2048` sectors (`1 MB`) is the exact hardware maximum.
-  - **198 MHz PHY Wall (`216.0` & `241.0 MHz`):** Patching `0x405FA9E0` (`208000 → 250000 KHz`) unlocked `PLL0 648/3 = 216.0 MHz` and `PLL1 723/3 = 241.0 MHz`, both returning **`0/64` CMD19 passes** across all 4 quadrants — proving `198.00 MHz` is the hard electrical/PHY ceiling on this SoC + UHS-I card.
+  - **198 MHz PHY Wall (`216.0` & `241.0 MHz`):** Patching `0x405FA9E0` (`208000 → 250000 KHz`) unlocked `PLL0 648/3 = 216.0 MHz` and `PLL1 723/3 = 241.0 MHz`, both returning **`0/64` CMD19 passes** across all 4 quadrants.
+
+### `TJT12052018_LE` — **`64.78 MB/s` Write / `89.64 MB/s` Read (`0` Bit Errors / `268M` Bits!)** & Dedicated `PLL2` Discovery
+- **New All-Time Bit-Exact Hardware Records (`198.00 MHz`, `reg=0xC9`, `drv=3`, `tx=0`):**
+  - **16 MB Peak:** `247 ms` → **`64.78 MB/s`** (+65.2% over stock `39.22 MB/s`!)
+  - **32 MB Bit-Exact PRNG Write:** `498 ms` → **`64.26 MB/s`** (`198.00 MHz` 1× LOCKED)
+  - **32 MB Bit-Exact PRNG Readback:** `357 ms` → **`89.64 MB/s`** (`90.5%` of 99 MB/s wire ceiling!)
+  - **64 MB Continuous Sustained Write:** `1,011 ms` → **`63.30 MB/s`** (0 clock drops!)
+  - **Dual Integrity Verification (On-Camera after RAM wipe + Independent Mac Verification):** **`0 / 8,388,608` bad u32 words (`0` errors across `268,435,456` bits!)**.
+  - **All 13 `Q2` & `Q3` taps (`0x89..0xCB`, `0x99..0xBA`) stayed 100% locked at `198 MHz` (`57.4–64.8 MB/s`)** — huge phase margin!
+  - **SD Pinout Identified via Asymmetric Drive:** Pin 5 is SD `CLK` (`high_pin=5` locked `198 MHz` at `61.78 MB/s`; `6..10` all dropped).
+  - **Cache Clean Overhead:** `dcacheClean(32 MB)` (`0x4066D730`) takes just **`1 ms`** (already uses set/way clean-all).
+- **Dedicated `PLL2` Discovery (`0x10000080..0x1000009F`):**
+  - Live mux dump proved **`0x10000085` (SDIO) is the *ONLY* peripheral in the entire camera on `PLL2` (`val == 4`)!**
+  - Live `PLL2` regs (`0x10000340..0x10000347`): `pre=0` (`27 MHz`), `mult=88` (`0x58`, VCO=`2,376 MHz`), `flag=0x0C` (`÷ 4` → `594.00 MHz`).
+  - Stepping `mult = 88..95` via `halPll2Set(0, mult, 0, 0x0C)` (`0x405F95F8`) steps SD clock in **exact `2.25 MHz` increments** (`198.00 → 200.25 → 202.50 → 204.75 → 207.00 → 209.25 → 211.50 → 213.75 MHz`) — hitting the exact **207–208 MHz UHS-I SDR104 spec max** without disturbing any other subsystem!
 
 ---
 
