@@ -56,6 +56,7 @@
 #define FN_GYRO_READ        ((void (*)(int16_t *, int16_t *, int16_t *, int16_t *))0x401DA104)
 #define FN_CMD_PVRAW        ((void (*)(int32_t, char **))0x404013C8)
 #define FN_VIDEO_SIZE_SET   ((void (*)(void))0x40033E24)
+#define FN_USER_SET_SAVE    ((uint32_t (*)(volatile void *))0x40011CCC)
 #define FN_DISK_ACTIVE_GET  ((uint32_t (*)(void))0x4000AC9C)
 #define FN_DISK_FORMAT      ((uint32_t (*)(uint32_t))0x4000AD14)
 #define FN_BEEP_VOL_SET     ((void (*)(uint32_t))0x4000CBA4)
@@ -156,11 +157,16 @@
 #define ACT_RAW_VID         1u
 #define ACT_RAW_PHO         2u
 #define ACT_FLUSHING        3u
+#define ACT_PHO_SAVE        4u
 
 #define GUIDE_SCOPE239      0u
 #define GUIDE_THIRDS        1u
 #define GUIDE_CORNERS       2u
 #define GUIDE_OFF           3u
+
+#define MON_HUD_CLEAN       0x01u
+#define MON_GYRO_OFF        0x02u
+#define MON_BEEP_OFF        0x04u
 
 /* Dead TestBench BSS: 0x40902A48..0x40902A90 (EXACT <= 72 bytes, zero-init at boot) */
 typedef struct {
@@ -168,26 +174,26 @@ typedef struct {
     uint8_t  sh_idx;           /* 0=AUTO, 1..10 = 1/30..1/4000 */
     uint8_t  iso_idx;          /* 0=AUTO, 1..6  = 100..3200 */
     uint8_t  edit_focus;       /* EDIT_NONE / EDIT_SHUTTER / EDIT_ISO */
-    uint8_t  ui_menu;          /* 0=Viewfinder, 1=LUMIX Settings UI */
+    uint8_t  ui_menu;          /* 0=Viewfinder, 1=Settings, 2=Playback */
     uint8_t  menu_tab;         /* 0=REC, 1=EXP, 2=MON, 3=SYS */
     uint8_t  menu_row;         /* 0..3 */
     uint8_t  wb_lock;          /* 0=AUTO, 1=LOCKED */
     uint8_t  guide_mode;       /* 0=2.39:1, 1=3x3, 2=CORNERS, 3=OFF */
-    uint8_t  hud_clean;        /* 0=PRO, 1=CLEAN */
-    uint8_t  ring_pref;        /* 0=120MB, 1=60MB, 2=SYNC */
-    uint8_t  gyro_off;         /* 0=GYRO LOG ON (default), 1=OFF */
-    uint8_t  beep_off;         /* 0=BEEP ON, 1=MUTE */
+    uint8_t  mon_flags;        /* MON_HUD_CLEAN | MON_GYRO_OFF | MON_BEEP_OFF */
+    uint8_t  ring_pref;        /* 0=120MB, 1=60MB */
+    uint8_t  sd_mbps;          /* Last measured SD write speed (MB/s, 0=untested) */
     uint8_t  fmt_confirm;      /* 0=idle, 1=armed confirm, 2=formatted */
     uint8_t  sd_tuned;         /* 1 once 198 MHz Q2 locked */
     uint8_t  reg_q2;           /* Cached optimal Q2 phase reg */
     uint8_t  gyro_ready;       /* 1 once ICG-20660 initialized */
     uint8_t  wr_started;       /* 1 once thrCinWr created */
     uint8_t  hud_busy;         /* Re-entrancy guard */
-    uint8_t  active;           /* ACT_IDLE / ACT_RAW_VID / ACT_RAW_PHO / ACT_FLUSHING */
+    uint8_t  active;           /* ACT_IDLE / RAW_VID / RAW_PHO / FLUSHING / PHO_SAVE */
     uint8_t  stop_req;         /* 1 when stop requested */
     uint8_t  in_frame;         /* 1 while thrSaveRaw inside callback */
     uint8_t  sd_std_mode;      /* 0=198M Q2 Turbo, 1=99M Stock */
     uint8_t  flush_wait;       /* Drain wait ticks */
+    uint8_t  pad0;
     uint16_t file_seq;         /* Next clip/photo index */
     uint16_t ring_slots;       /* Allocated ring slot count */
     uint16_t drop_frames;      /* Dropped frames */
@@ -264,21 +270,18 @@ static const char * const kIsoPill[NUM_ISO] = {
     "ISO AUTO", "ISO 100", "ISO 200", "ISO 400", "ISO 800", "ISO 1600", "ISO 3200"
 };
 
-static const char * const kResVal[6] = {
-    "4.3K 12b", "2.7K 30", "1080P60", "1080P30", "720P120", "720P60"
-};
-static const char * const kResShort[6] = {
-    "4.3K", "2.7K", "2K60", "2K30", "720P", "720P"
-};
+/* Only hardware-valid, recordable MN34110 modes (0 = 4.3K 12-bit RAW, 1 = 1080P30 2K RAW) */
+static const char * const kResVal[2]    = { "4.3K 12b", "1080P30" };
+static const char * const kResShort[2]  = { "4.3K 12b", "1080P30" };
 static const char * const kModeVal[3]   = { "RAW VID", "RAW PHO", "H.265" };
-static const char * const kRingVal[3]   = { "120 MB", "60 MB", "SYNC" };
+static const char * const kRingVal[2]   = { "120 MB", "60 MB" };
 static const char * const kGuideVal[4]  = { "2.39:1", "3x3 GRID", "CORNERS", "OFF" };
 static const char * const kTabLbl[4]    = { "REC", "EXP", "MON", "SYS" };
 static const char * const kTabHdr[4]    = {
     "REC // CAPTURE", "EXP // EXPOSURE", "MON // DISPLAY", "SYS // SYSTEM"
 };
 
-static const char kBuildStr[16] = "TJT12052018_C6";
+static const char kBuildStr[16] = "TJT12052018_C7";
 
 /* Integer sRGB gamma LUT (i/255)^(1/2.2)*255 — zero floats, zero NEON/VFP */
 static const uint8_t kGamma256[256] = {
@@ -397,8 +400,14 @@ static void write_native_dng_photo(uint32_t fd, const uint8_t *src, uint32_t len
     else if (len == 2461696u) { W = 2160u; H = 1216u; }
     else if (len != 9789632u) { FN_FS_WRITE(fd, src, len); return; }
 
-    uint8_t hdr[512];
-    FN_MEMSET(hdr, 0, sizeof(hdr));
+    /* Allocate stripe buffer FIRST and reuse its first 512B for header (0 large stack!) */
+    uint32_t stripe_u16 = 4u * W, stripe_out_b = stripe_u16 * 2u, batch_stripes = 32u;
+    uint16_t *out_buf = (uint16_t *)FN_OS_MEM_ALLOC(batch_stripes * stripe_out_b);
+    if (!out_buf) { batch_stripes = 8u; out_buf = (uint16_t *)FN_OS_MEM_ALLOC(batch_stripes * stripe_out_b); }
+    if (!out_buf) return;
+
+    uint8_t *hdr = (uint8_t *)out_buf;
+    FN_MEMSET(hdr, 0, 512u);
     hdr[0] = 'I'; hdr[1] = 'I'; wr16(hdr, 2, 42u); wr32(hdr, 4, 8u);
 
     const uint32_t off_model = 300u, off_scale = 316u, off_cm1 = 332u, off_asn = 404u;
@@ -444,11 +453,6 @@ static void write_native_dng_photo(uint32_t fd, const uint8_t *src, uint32_t len
     put_ifd_entry(hdr, &pos, 50778u,  3u, 1u, 21u);
     wr32(hdr, pos, 0u);
     FN_FS_WRITE(fd, hdr, 512u);
-
-    uint32_t stripe_u16 = 4u * W, stripe_out_b = stripe_u16 * 2u, batch_stripes = 32u;
-    uint16_t *out_buf = (uint16_t *)FN_OS_MEM_ALLOC(batch_stripes * stripe_out_b);
-    if (!out_buf) { batch_stripes = 8u; out_buf = (uint16_t *)FN_OS_MEM_ALLOC(batch_stripes * stripe_out_b); }
-    if (!out_buf) return;
 
     uint32_t total_stripes = H >> 2;
     if (is_raw8) {
@@ -582,18 +586,50 @@ static void lock_sdio_198mhz(uint32_t force_retune) {
  * ============================================================================ */
 
 /* ---- Direct Hardware Helpers ---- */
+/* Only 2 real MN34110 RAW sensor modes: 0 = 4.3K 12-bit (hw 0), 1 = 1080P30 2K (hw 3) */
 static uint8_t get_video_res(void) {
     volatile uint8_t *vp = *PTR_VIEW_PARAM_PTR;
     uint8_t sz = vp ? vp[4] : 0u;
-    return (sz < 6u) ? sz : 0u;
+    return (sz >= 2u) ? 1u : 0u;
 }
 
-static void set_video_res(uint8_t sz) {
-    if (sz >= 6u) sz = 0u;
+static void set_video_res(uint8_t idx) {
+    uint8_t hw = (idx & 1u) ? 3u : 0u; /* 0 = 4K/4.3K 12b (0x3C), 3 = 1080P30 2K (0x3A) */
     volatile uint8_t *vp = *PTR_VIEW_PARAM_PTR;
-    if (vp) vp[4] = sz;
-    PTR_UI_SETTING[0x0A] = sz;
+    if (vp) vp[4] = hw;
+    PTR_UI_SETTING[0x0A] = hw;
     FN_VIDEO_SIZE_SET();
+    FN_USER_SET_SAVE(PTR_UI_SETTING);
+}
+
+static void run_sd_speed_test(void) {
+    volatile CinemaState *st = CST;
+    lock_sdio_198mhz(1u);
+    void *buf = FN_OS_MEM_ALLOC(1048576u); /* 1 MB aligned buffer */
+    if (!buf) return;
+    FN_MEMSET(buf, 0x5A, 1048576u);
+    const char *path = "D:\\_SDTEST.BIN";
+    uint32_t fd = FN_FS_OPEN(path, 0x04u);
+    if (fd != 0u) {
+        uint32_t t0 = FN_OS_TIME_GET();
+        uint32_t ok_mb = 0u;
+        for (uint32_t i = 0; i < 16u; i++) {
+            if (FN_FS_WRITE(fd, buf, 1048576u) == 1048576u) ok_mb++;
+            else break;
+        }
+        FN_FS_CLOSE(fd);
+        uint32_t dt = FN_OS_TIME_GET() - t0;
+        FN_FS_DELETE(path);
+        if (ok_mb > 0u && dt > 0u) {
+            uint32_t mbps = (ok_mb * 1000u) / dt;
+            if (mbps > 250u) mbps = 250u;
+            st->sd_mbps = (uint8_t)mbps;
+        }
+        uint32_t post_clk = FN_SD_CLK_GET() / 100u;
+        if (PTR_SD_CARD0[0x71] != 7u) post_clk >>= 1;
+        st->sd_mhz_x10 = (uint16_t)post_clk;
+    }
+    FN_OS_MEM_FREE(buf);
 }
 
 static void ensure_gyro(void) {
@@ -670,8 +706,8 @@ static void draw_vf_status_text(void) {
         lumix_text(139, 4, TCOL_RED, buf);
     } else if (st->active == ACT_FLUSHING) {
         lumix_text(132, 4, TCOL_AMBER, "SAVING");
-    } else if (st->active == ACT_RAW_PHO) {
-        lumix_text(136, 4, TCOL_CYAN, "DNG..");
+    } else if (st->active == ACT_RAW_PHO || st->active == ACT_PHO_SAVE) {
+        lumix_text(134, 4, TCOL_CYAN, "DNG..");
     } else if (st->edit_focus != EDIT_NONE) {
         lumix_text(124, 4, (st->edit_focus == EDIT_SHUTTER) ? TCOL_AMBER : TCOL_CYAN, "M:- OK:+");
     } else if (st->status_until_ms != 0u && FN_OS_TIME_GET() < st->status_until_ms) {
@@ -679,7 +715,7 @@ static void draw_vf_status_text(void) {
         fmt_u(st->file_seq, 3u, &buf[4]); buf[7] = 0;
         lumix_text(130, 4, TCOL_GREEN, buf);
     } else {
-        lumix_text(136, 4, TCOL_LGRAY, kResShort[get_video_res()]);
+        lumix_text(124, 4, TCOL_LGRAY, kResShort[get_video_res()]);
     }
 }
 
@@ -740,7 +776,7 @@ static void draw_lumix_viewfinder(void) {
     draw_vf_status_text();
 
     /* Top-right: 198M Turbo indicator + Crisp Battery Bar (hidden in CLEAN HUD) */
-    if (!st->hud_clean) {
+    if (!(st->mon_flags & MON_HUD_CLEAN)) {
         if (!st->sd_std_mode) {
             lumix_text(224, 4, st->sd_tuned ? TCOL_GREEN : TCOL_AMBER, st->sd_tuned ? "198M" : "Q2");
         }
@@ -805,7 +841,7 @@ static void get_menu_row_info(uint8_t tab, uint8_t row, const char **lbl, const 
     if (tab == 0u) { /* REC // CAPTURE */
         if (row == 0u)      { *lbl = "MODE";     *val = kModeVal[st->mode % 3u]; *val_col = TCOL_AMBER; }
         else if (row == 1u) { *lbl = "RES";      *val = kResVal[get_video_res()]; *val_col = TCOL_CYAN; }
-        else if (row == 2u) { *lbl = "RING BUF"; *val = kRingVal[st->ring_pref % 3u]; }
+        else if (row == 2u) { *lbl = "RING BUF"; *val = kRingVal[st->ring_pref & 1u]; }
         else                { *lbl = "SDIO BUS"; *val = st->sd_std_mode ? "99M STD" : "198M Q2"; *val_col = st->sd_std_mode ? TCOL_LGRAY : TCOL_GREEN; }
     } else if (tab == 1u) { /* EXP // EXPOSURE */
         if (row == 0u)      { *lbl = "SHUTTER";  *val = kShutterVal[st->sh_idx % NUM_SHUTTER]; *val_col = st->sh_idx ? TCOL_AMBER : TCOL_WHITE; }
@@ -814,9 +850,9 @@ static void get_menu_row_info(uint8_t tab, uint8_t row, const char **lbl, const 
         else                { *lbl = "EXPOSURE"; *val = "RESET ALL"; *val_col = TCOL_LGRAY; }
     } else if (tab == 2u) { /* MON // DISPLAY */
         if (row == 0u)      { *lbl = "GUIDES";   *val = kGuideVal[st->guide_mode % 4u]; *val_col = TCOL_AMBER; }
-        else if (row == 1u) { *lbl = "HUD";      *val = st->hud_clean ? "CLEAN" : "PRO"; }
-        else if (row == 2u) { *lbl = "GYRO LOG"; *val = st->gyro_off ? "OFF" : "ON"; *val_col = st->gyro_off ? TCOL_LGRAY : TCOL_GREEN; }
-        else                { *lbl = "BEEP";     *val = st->beep_off ? "MUTE" : "ON"; }
+        else if (row == 1u) { *lbl = "HUD";      *val = (st->mon_flags & MON_HUD_CLEAN) ? "CLEAN" : "PRO"; }
+        else if (row == 2u) { *lbl = "GYRO LOG"; *val = (st->mon_flags & MON_GYRO_OFF) ? "OFF" : "ON"; *val_col = (st->mon_flags & MON_GYRO_OFF) ? TCOL_LGRAY : TCOL_GREEN; }
+        else                { *lbl = "BEEP";     *val = (st->mon_flags & MON_BEEP_OFF) ? "MUTE" : "ON"; }
     } else { /* SYS // SYSTEM */
         if (row == 0u) {
             *lbl = "FORMAT";
@@ -824,13 +860,14 @@ static void get_menu_row_info(uint8_t tab, uint8_t row, const char **lbl, const 
             else if (st->fmt_confirm == 2u) { *val = "DONE!";    *val_col = TCOL_GREEN; }
             else                            { *val = "SD CARD";  *val_col = TCOL_AMBER; }
         } else if (row == 1u) {
-            *lbl = "TUNE SD";
-            if (st->sd_tuned) {
-                dyn[0] = '1'; dyn[1] = '9'; dyn[2] = '8'; dyn[3] = 'M'; dyn[4] = ' ';
-                dyn[5] = 'O'; dyn[6] = 'K'; dyn[7] = 0;
-                *val = dyn; *val_col = TCOL_GREEN;
+            *lbl = "SD TEST";
+            if (st->sd_mbps > 0u) {
+                fmt_u((uint32_t)st->sd_mbps, 2u, &dyn[0]);
+                dyn[2] = ' '; dyn[3] = 'M'; dyn[4] = 'B'; dyn[5] = '/'; dyn[6] = 'S'; dyn[7] = 0;
+                *val = dyn;
+                *val_col = (st->sd_mbps >= 45u) ? TCOL_GREEN : ((st->sd_mbps >= 30u) ? TCOL_AMBER : TCOL_RED);
             } else {
-                *val = "RUN Q2"; *val_col = TCOL_CYAN;
+                *val = "RUN 16M"; *val_col = TCOL_CYAN;
             }
         } else if (row == 2u) {
             *lbl = "CLIP #";
@@ -1402,7 +1439,7 @@ static void pb_enter(void) {
     st->ui_menu = 2u;
     if (!st->wr_started) {
         st->wr_started = 1;
-        FN_OS_THREAD_CREATE("thrCinWr", 0x10u, cinema_writer_thread, 1u, 0x1000u);
+        FN_OS_THREAD_CREATE("thrCinWr", 0x10u, cinema_writer_thread, 1u, 0x2000u);
     }
     trigger_hud_redraw();
 }
@@ -1488,12 +1525,13 @@ static void execute_menu_action(void) {
         if (row == 0u) {
             st->mode = (uint8_t)((st->mode + 1u) % 3u);
         } else if (row == 1u) {
-            uint8_t next_res = (uint8_t)((get_video_res() + 1u) % 6u);
+            uint8_t next_res = (uint8_t)(get_video_res() ^ 1u);
             set_video_res(next_res);
         } else if (row == 2u) {
-            st->ring_pref = (uint8_t)((st->ring_pref + 1u) % 3u);
+            st->ring_pref = (uint8_t)((st->ring_pref + 1u) & 1u);
         } else {
             st->sd_std_mode = st->sd_std_mode ? 0u : 1u;
+            st->sd_mbps = 0u;
             lock_sdio_198mhz(1u);
         }
     } else if (tab == 1u) { /* EXP */
@@ -1514,13 +1552,14 @@ static void execute_menu_action(void) {
         if (row == 0u) {
             st->guide_mode = (uint8_t)((st->guide_mode + 1u) % 4u);
         } else if (row == 1u) {
-            st->hud_clean = st->hud_clean ? 0u : 1u;
+            st->mon_flags ^= MON_HUD_CLEAN;
         } else if (row == 2u) {
-            st->gyro_off = st->gyro_off ? 0u : 1u;
+            st->mon_flags ^= MON_GYRO_OFF;
         } else {
-            st->beep_off = st->beep_off ? 0u : 1u;
-            PTR_UI_SETTING[0x1D] = st->beep_off ? 0u : 1u;
-            FN_BEEP_VOL_SET(st->beep_off ? 0u : 1u);
+            st->mon_flags ^= MON_BEEP_OFF;
+            uint32_t on = (st->mon_flags & MON_BEEP_OFF) ? 0u : 1u;
+            PTR_UI_SETTING[0x1D] = (uint8_t)on;
+            FN_BEEP_VOL_SET(on);
         }
     } else { /* SYS */
         if (row == 0u) {
@@ -1534,7 +1573,7 @@ static void execute_menu_action(void) {
             }
         } else if (row == 1u) {
             st->sd_std_mode = 0u;
-            lock_sdio_198mhz(1u);
+            run_sd_speed_test();
         } else if (row == 2u) {
             st->file_seq = 0u;
         } else {
@@ -1642,6 +1681,21 @@ static void cinema_writer_thread(uint32_t arg) {
                 else if (st->flush_wait < 6u) st->flush_wait++;
                 else finalize_rvd_file();
             }
+        } else if (st->active == ACT_PHO_SAVE && st->ring_base != 0u) {
+            /* Offloaded on 8 KB stack -> zero thrSaveRaw 2 KB stack overflow! */
+            uint32_t fd = open_next_file("IMG", "DNG");
+            if (fd != 0u) {
+                write_native_dng_photo(fd, (const uint8_t *)st->ring_base, st->last_frame_bytes);
+                FN_FS_CLOSE(fd);
+                st->status_until_ms = FN_OS_TIME_GET() + 2500u;
+                st->file_seq = (uint16_t)((st->file_seq + 1u) % 1000u);
+            }
+            FN_OS_MEM_FREE((void *)st->ring_base);
+            st->ring_base = 0u;
+            st->ring_slots = 0u;
+            st->active = ACT_IDLE;
+            st->stop_req = 0;
+            draw_vf_status_only();
         } else if (st->active == ACT_IDLE && st->ui_menu == 2u && st->ring_base != 0u) {
             PbState *pb = (PbState *)st->ring_base;
             if (pb->playing && pb->count > 0u && !pb->items[pb->cur].is_dng && pb->total_frames > 1u) {
@@ -1672,39 +1726,63 @@ static void begin_stop_flush(void) {
     }
 }
 
-/* ---- Hook B (0x40401D70): Sensor RAW Frame Callback ---- */
+/* ---- Hook B (0x40401D70): Sensor RAW Frame Callback (thrSaveRaw has 2 KB stack!) ---- */
+__attribute__((noinline))
+static void write_sync_frame_fallback(const void *buf, uint32_t len, uint32_t t_ms,
+                                      int32_t live_exp, int32_t live_agc,
+                                      int16_t gx, int16_t gy, int16_t gz, uint16_t flags) {
+    volatile CinemaState *st = CST;
+    RvdFrameHeader512 *fh = (RvdFrameHeader512 *)FN_OS_MEM_ALLOC(sizeof(RvdFrameHeader512));
+    if (!fh) return;
+    FN_MEMSET(fh, 0, sizeof(RvdFrameHeader512));
+    fh->magic[0] = 'F'; fh->magic[1] = 'R'; fh->magic[2] = 'M'; fh->magic[3] = '3';
+    fh->frame_idx = st->cap_frames; fh->timestamp_ms = t_ms; fh->frame_bytes = len;
+    fh->live_exp = live_exp; fh->live_agc = live_agc;
+    fh->gx = gx; fh->gy = gy; fh->gz = gz; fh->flags = flags;
+    if (st->fd != 0u) {
+        FN_FS_WRITE(st->fd, fh, sizeof(RvdFrameHeader512));
+        FN_FS_WRITE(st->fd, buf, len);
+    }
+    FN_OS_MEM_FREE(fh);
+    st->last_frame_bytes = len;
+    st->cap_frames++;
+    st->wr_frames++;
+    if ((st->wr_frames & 3u) == 0u) draw_vf_status_only();
+    if (st->stop_req) begin_stop_flush();
+}
+
 uint32_t cinema_on_raw_frame(const char *path, const void *buf, uint32_t len) {
     volatile CinemaState *st = CST;
     if (st->active == ACT_IDLE) return FN_FS_SIMPLE_WRITE(path, buf, len);
-    if (st->active == ACT_FLUSHING) { request_pvraw_stop(); return 0u; }
+    if (st->active == ACT_FLUSHING || st->active == ACT_PHO_SAVE) { request_pvraw_stop(); return 0u; }
 
     st->in_frame = 1;
     __sync_synchronize();
+
+    if (st->active == ACT_RAW_PHO) {
+        /* Copy RAW snapshot into DDR3 and let thrCinWr (8 KB stack) encode+write DNG! */
+        if (st->ring_base != 0u && len <= st->ring_slot_sz) {
+            FN_MEMCPY((void *)st->ring_base, buf, len);
+            st->last_frame_bytes = len;
+            __sync_synchronize();
+            st->active = ACT_PHO_SAVE;
+        } else {
+            if (st->ring_base != 0u) { FN_OS_MEM_FREE((void *)st->ring_base); st->ring_base = 0u; }
+            st->active = ACT_IDLE;
+        }
+        st->stop_req = 0;
+        request_pvraw_stop();
+        __sync_synchronize();
+        st->in_frame = 0;
+        return 0u;
+    }
 
     uint32_t t_ms = FN_OS_TIME_GET();
     int32_t live_exp = FN_SEN_EXP_GET(0);
     int32_t live_agc = (int32_t)FN_SEN_AGC_GET(0);
     int16_t gtmp = 0, gx = 0, gy = 0, gz = 0;
-    if (st->gyro_ready && !st->gyro_off) FN_GYRO_READ(&gtmp, &gx, &gy, &gz);
+    if (st->gyro_ready && !(st->mon_flags & MON_GYRO_OFF)) FN_GYRO_READ(&gtmp, &gx, &gy, &gz);
     uint16_t flags = (uint16_t)((st->sh_idx > 0 ? 1u : 0u) | (st->iso_idx > 0 ? 2u : 0u));
-
-    if (st->active == ACT_RAW_PHO) {
-        uint32_t fd = open_next_file("IMG", "DNG");
-        if (fd != 0u) {
-            write_native_dng_photo(fd, (const uint8_t *)buf, len);
-            FN_FS_CLOSE(fd);
-            st->last_frame_bytes = len;
-            st->status_until_ms = FN_OS_TIME_GET() + 2500u;
-            st->file_seq = (uint16_t)((st->file_seq + 1u) % 1000u);
-        }
-        st->active = ACT_IDLE;
-        st->stop_req = 0;
-        request_pvraw_stop();
-        draw_vf_status_only();
-        __sync_synchronize();
-        st->in_frame = 0;
-        return 0u;
-    }
 
     if (st->active == ACT_RAW_VID) {
         if (st->stop_req) {
@@ -1727,21 +1805,7 @@ uint32_t cinema_on_raw_frame(const char *path, const void *buf, uint32_t len) {
             }
             if (st->stop_req) begin_stop_flush();
         } else {
-            RvdFrameHeader512 fh;
-            FN_MEMSET(&fh, 0, sizeof(fh));
-            fh.magic[0] = 'F'; fh.magic[1] = 'R'; fh.magic[2] = 'M'; fh.magic[3] = '3';
-            fh.frame_idx = st->cap_frames; fh.timestamp_ms = t_ms; fh.frame_bytes = len;
-            fh.live_exp = live_exp; fh.live_agc = live_agc;
-            fh.gx = gx; fh.gy = gy; fh.gz = gz; fh.flags = flags;
-            if (st->fd != 0u) {
-                FN_FS_WRITE(st->fd, &fh, sizeof(fh));
-                FN_FS_WRITE(st->fd, buf, len);
-            }
-            st->last_frame_bytes = len;
-            st->cap_frames++;
-            st->wr_frames++;
-            if ((st->wr_frames & 3u) == 0u) draw_vf_status_only();
-            if (st->stop_req) begin_stop_flush();
+            write_sync_frame_fallback(buf, len, t_ms, live_exp, live_agc, gx, gy, gz, flags);
         }
     }
 
@@ -1770,14 +1834,24 @@ uint32_t cinema_on_shutter(void) {
 
     st->edit_focus = EDIT_NONE;
     lock_sdio_198mhz(0u);
-    if (!st->gyro_off) ensure_gyro();
+    if (!(st->mon_flags & MON_GYRO_OFF)) ensure_gyro();
     apply_exposure();
     *PTR_PVRAW_DISK = 'D';
     *PTR_PVRAW_DONE = 0u;
 
+    if (!st->wr_started) {
+        st->wr_started = 1;
+        FN_OS_THREAD_CREATE("thrCinWr", 0x10u, cinema_writer_thread, 1u, 0x2000u);
+    }
+
     if (st->mode == MODE_RAW_PHO) {
-        st->active = ACT_RAW_PHO;
-        st->stop_req = 0;
+        void *pbuf = FN_OS_MEM_ALLOC(10000384u);
+        if (!pbuf) return 1u;
+        st->ring_base    = (uint32_t)pbuf;
+        st->ring_slot_sz = 10000384u;
+        st->ring_slots   = 1u;
+        st->active       = ACT_RAW_PHO;
+        st->stop_req     = 0;
         draw_vf_status_only();
         start_pvraw("1");
         return 1u;
@@ -1793,8 +1867,11 @@ uint32_t cinema_on_shutter(void) {
     hdr.sd_mhz_x10 = st->sd_mhz_x10;
     FN_FS_WRITE(fd, &hdr, sizeof(hdr));
 
-    uint32_t slot_sz = 10000384u;
-    uint32_t max_slots = (st->ring_pref == 0u) ? 12u : ((st->ring_pref == 1u) ? 6u : 0u);
+    /* Dynamic slot size: 1080P30 (2.63MB/f) gets 44 slots (~6s @ 30fps!), 4.3K gets 12 slots */
+    uint8_t is_1080 = get_video_res();
+    uint32_t slot_sz = is_1080 ? 2627072u : 10000384u;
+    uint32_t max_slots = is_1080 ? ((st->ring_pref & 1u) ? 22u : 44u)
+                                 : ((st->ring_pref & 1u) ? 6u  : 12u);
     uint32_t slots = 0u;
     void *ring = 0;
     for (uint32_t s = max_slots; s >= 2u; s -= 2u) {
@@ -1814,11 +1891,6 @@ uint32_t cinema_on_shutter(void) {
     st->start_ms     = FN_OS_TIME_GET();
     st->stop_req     = 0;
     st->active       = ACT_RAW_VID;
-
-    if (ring && !st->wr_started) {
-        st->wr_started = 1;
-        FN_OS_THREAD_CREATE("thrCinWr", 0x10u, cinema_writer_thread, 1u, 0x1000u);
-    }
 
     trigger_hud_redraw();
     start_pvraw("9999");

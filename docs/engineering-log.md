@@ -216,6 +216,18 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - **Async Video Playback & Hybrid Touch/2-Button UI:** Added 1-tap `▶ PB` button in the Viewfinder dock; background `thrCinWr` streams `.RVD` frames smoothly while touch (`< PREV`, `PLAY/PAUSE`, `NEXT >`, 2-step crimson `DEL?`, `< EXIT`, center tap) and physical buttons (`MODE` = next, `SHUTTER` = play/pause or exit) stay 100% responsive.
   - **Host Unit Test Verified:** Compiled the exact C decoder against real hardware captures `captures/cinema_c2/CIN_000.RVD` (4.3K 12-bit), `captures/cinema_c3/CIN_001.RVD` (2K 8-bit), and a `write_native_dng_photo`-generated 4.3K 16-bit `.DNG` — verified `0` transparent pixels, `0` rotation-blit errors, and accurate color/exposure across all 3 formats.
 
+### `TJT12052018_C7` — Real-Hardware `C6` Telemetry (`56.88 MB/s` / 1.2 GB), `RAW PHO` Stack-Overflow Fix, Dynamic 44-Slot `1080P30` Ring & Recordable-Only Modes
+- **Real-Hardware `C6` SD Throughput Verification:**
+  - `CIN_002.RVD` (`1,203,199,488 B` = **`1.20 GB`**, `458` frames of `2160×1216` RAW over `20.17 s`): stayed locked at **`198.0 MHz`** the entire 20 s, sustaining **`56.88 MB/s` (`22.70 fps` avg, `30.0 fps` burst)** — **nearly 3× faster** than `C3`'s `19.5 MB/s`!
+  - `CIN_000.RVD` (`1,008,385,344 B` = **`1.01 GB`**, `103` frames of `4320×2416` 12-bit RAW-ABC over `21.26 s`): sustained **`45.23 MB/s` (`4.84 fps` avg, `27 fps` burst)**.
+- **Root-Cause Fix for `RAW PHO` Freeze (`IMG_000.DNG = 0 B`):**
+  - Forensics on `cmdPrvRaw` (`0x40401428: mov r3, #0x800`) proved `thrSaveRaw` only has a **`2,048 B` stack**. Calling `cinema_on_raw_frame` (`~600 B` stack due to local `RvdFrameHeader512`) + `write_native_dng_photo` (`764 B` stack due to local `uint8_t hdr[512]`) + `FN_FS_WRITE` overflowed `thrSaveRaw`'s stack on the very first write!
+  - **Fix:** Offloaded DNG encoding & SD writing (`ACT_PHO_SAVE`) to `thrCinWr` with an **`8,192 B` (`0x2000`) stack**; eliminated `hdr[512]` from `write_native_dng_photo` stack (`764 B → 252 B`); extracted sync-fallback header out of `cinema_on_raw_frame` (`~600 B → 44 B` stack on `thrSaveRaw`!).
+- **Recordable-Only Resolutions + Dynamic Ring Slots + Persistent Save + Live `SD TEST`:**
+  - Audited the MN34110 sensor table (`0x406F06C4..0x406F3464`) and removed duplicate/unrecordable options (`2.7K 30` = identical 4.3K RAW payload; `1080P60`/`720P120`/`720P60` = `158–315 MB/s` impossible on SDIO, with no real 720p sensor mode). Kept only **`4.3K 12b`** (`hw 0`, `4320×2416` 12-bit) and **`1080P30`** (`hw 3`, `2160×1216` 30 fps) with identical Menu & Viewfinder labels and persistent NAND save via `appUserSettingSave` (`0x40011CCC`).
+  - Upgraded `1080P30` ring buffer to dynamic **`44 × 2.63 MB = 115.6 MB`** slots (~6 s / 170+ straight frames at locked `30.0 fps` with zero drops!).
+  - Added built-in 16 MB live SD write benchmark (`SYS → SD TEST`) reporting real measured `MB/s` and auto-deleting `D:\_SDTEST.BIN`.
+
 ---
 
 ## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)

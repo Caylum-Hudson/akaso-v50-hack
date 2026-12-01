@@ -55,9 +55,9 @@ Writing a custom **256-point 4-quadrant `CMD19` tuner** directly calling `0x405A
 
 ---
 
-## Open CinemaRAW v6 (`TJT12052018_C6`) — Panasonic LUMIX Dark-Mode OS, Settings & Native RAW Playback
+## Open CinemaRAW v7 (`TJT12052018_C7`) — Panasonic LUMIX Dark-Mode OS, Settings & Native RAW Playback
 
-No `LABCAP.TXT` required — boots straight into a ground-up **Panasonic LUMIX (S5 II / GH6 / GH7) Dark-Mode OS** with **zero stock UI remnants**, custom 16-bit RGB565 palette & hardware alpha (`sp5kGfxAttrSet` @ `0x4044AFC8`), **198 MHz bit-exact Q2 SDIO turbo (`64.26 MB/s`)**, **512B-aligned 120 MB async DDR3 RAW video (`V50LAB03`)**, **direct on-camera 4.3K 16-bit Adobe `.DNG` photos**, **full-screen 4-Tab Settings**, and **Native On-Camera RAW Video & Photo Playback**:
+No `LABCAP.TXT` required — boots straight into a ground-up **Panasonic LUMIX (S5 II / GH6 / GH7) Dark-Mode OS** with **zero stock UI remnants**, custom 16-bit RGB565 palette & hardware alpha (`sp5kGfxAttrSet` @ `0x4044AFC8`), **verified `56.88 MB/s` sustained 198 MHz Q2 SDIO (`1.20 GB` continuous RAW)**, **dynamic 44-slot `1080P30` / 12-slot `4.3K 12b` DDR3 ring buffer**, **async 8 KB-stack on-camera 4.3K 16-bit Adobe `.DNG` photos**, **full-screen 4-Tab Settings with live `SD TEST` MB/s benchmark**, and **Native On-Camera RAW Video & Photo Playback**:
 
 | Input | Action (Live Viewfinder) |
 | :--- | :--- |
