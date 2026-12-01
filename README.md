@@ -55,29 +55,27 @@ Writing a custom **256-point 4-quadrant `CMD19` tuner** directly calling `0x405A
 
 ---
 
-## Open CinemaRAW v2 (`TJT12052018_C2`) — Standalone Touch + 2-Button Cinema Firmware
+## Open CinemaRAW v6 (`TJT12052018_C6`) — Panasonic LUMIX Dark-Mode OS, Settings & Native RAW Playback
 
-No `LABCAP.TXT` required — boots straight into the redesigned **Touch + 2-Button Cinema HUD** with custom native touchscreen buttons (`appTpButtonAdd` @ `0x40056C1C`), 198 MHz bit-exact SDIO turbo, 60 MB async DDR3 ring-buffered RAW video, and 12-bit RAW photo capture:
+No `LABCAP.TXT` required — boots straight into a ground-up **Panasonic LUMIX (S5 II / GH6 / GH7) Dark-Mode OS** with **zero stock UI remnants**, custom 16-bit RGB565 palette & hardware alpha (`sp5kGfxAttrSet` @ `0x4044AFC8`), **198 MHz bit-exact Q2 SDIO turbo (`64.26 MB/s`)**, **512B-aligned 120 MB async DDR3 RAW video (`V50LAB03`)**, **direct on-camera 4.3K 16-bit Adobe `.DNG` photos**, **full-screen 4-Tab Settings**, and **Native On-Camera RAW Video & Photo Playback**:
 
-| Input | Action (Live Preview) |
+| Input | Action (Live Viewfinder) |
 | :--- | :--- |
-| **Tap `[SH:AUTO]`** (bottom-left) | Toggles **Shutter Speed edit mode** (solid **AMBER** pill, top hint `M:- OK:+`) — use **Front `MODE` (`-`)** and **Top `SHUTTER` (`+`)** to step `AUTO ↔ 1/30 ↔ 1/48 ↔ 1/60 ↔ ... ↔ 1/4000` live! Tap again or tap center to lock |
-| **Tap `[ISO:A]`** (bottom-center) | Toggles **ISO edit mode** (solid **BLUE/CYAN** pill, top hint `M:- OK:+`) — use **Front `MODE` (`-`)** and **Top `SHUTTER` (`+`)** to step `AUTO ↔ 100 ↔ 200 ↔ 400 ↔ 800 ↔ 1600 ↔ 3200` live! |
-| **Tap `[SET]`** (bottom-right) | Opens native **Stock Settings menu** (switch 4K 12-bit RAW-ABC vs 1080p/2K RAW, format SD, WiFi, version) |
-| **Front `MODE`** (or **Tap top-left Mode Pill**) | Cycles cleanly ONLY between **`RAW VID`** (red) ↔ **`RAW PHO`** (blue) ↔ **`H.265`** (amber) — never gets stuck in stock Photo/Playback |
-| **Top `SHUTTER`** (when not editing) | Starts/stops **`RAW VID`** (`CIN_xxx.RVD` with real `R MM:SS` timer), snaps **`RAW PHO`** (`RVP_xxx.RVP`), or records **`H.265`** with locked manual exposure |
+| **Tap `[SH AUTO]`** (bottom-left) | Toggles **Shutter Speed edit mode** (LUMIX Gold highlight, top hint `M:- OK:+`) — step `AUTO ↔ 1/30 .. 1/4000` live with **Front `MODE` (`-`)** & **Top `SHUTTER` (`+`)** |
+| **Tap `[ISO AUTO]`** | Toggles **ISO edit mode** (Pro Cyan highlight) — step `AUTO ↔ 100 .. 3200` live with **Front `MODE` (`-`)** & **Top `SHUTTER` (`+`)** |
+| **Tap `[▶ PB]`** | Opens **Native LUMIX Dark-Mode RAW Playback** — plays `.RVD` videos (`4.3K 12-bit RAW-ABC` & `2K 8-bit`, v2/v3) & views `16-bit .DNG` photos directly on the `320×240` LCD (`< PREV`, `PLAY/PAUSE`, `NEXT >`, 2-step safe `DEL`, `< EXIT`) |
+| **Tap `[MENU]`** (bottom-right) | Opens full-screen **4-Tab LUMIX Dark-Mode Settings** (`REC` / `EXP` / `MON` / `SYS`) — Resolution (`4.3K 12b` .. `720p120`), Ring Buffer, 198 MHz Q2 Bus, Shutter, ISO, WB Lock, Framing Guides (`2.39:1 / 3x3 / Corners`), HUD Style, Gyro Log, Beep, 2-Step Safe Format SD, & live Q2 Re-Tune |
+| **Front `MODE`** (or **Tap top-left Mode Badge**) | Cycles **`RAW VID`** (red) ↔ **`RAW PHO`** (cyan) ↔ **`H.265`** (gold) |
+| **Top `SHUTTER`** (when not editing) | Starts/stops **`RAW VID`** (`D:\CIN_xxx.RVD` with live `MM:SS` tally), snaps **`RAW PHO`** (`D:\IMG_xxx.DNG`), or records **`H.265`** with locked manual exposure |
 
-### Building & Exporting to CinemaDNG / Adobe DNG
+### Building & Exporting to ProRes 422 HQ / CinemaDNG
 
 ```bash
-# Build Open CinemaRAW v1 SPHOST.BRN (0 NEON/VFP verified, 0x1FC zero-sum checksum)
-.venv/bin/python tools/build_cinema_raw.py
+# Build Open CinemaRAW v6 SPHOST.BRN (0 NEON/VFP verified, 0x1FC zero-sum checksum)
+.venv/bin/python3 tools/build_cinema_raw.py
 
-# Convert a RAW Video (.RVD) to 16-bit CinemaDNG (.dng) sequence + MP4 preview + gyro CSV
-.venv/bin/python tools/decode_rvd.py CIN_000.RVD --dng --out-dir out_cin000
-
-# Convert a 12-bit RAW Photo (.RVP) to Adobe DNG 1.4 (.dng) + PNG preview
-.venv/bin/python tools/decode_rvd.py RVP_000.RVP --out-dir out_rvp000
+# Convert a RAW Video (.RVD) to Full-Res 4.3K Apple ProRes 422 HQ (.mov) + gyro CSV (+ optional --dng)
+.venv/bin/python3 tools/decode_rvd.py CIN_000.RVD --out-dir out_cin000
 ```
 
 ---

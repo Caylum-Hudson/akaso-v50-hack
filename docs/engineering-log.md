@@ -206,6 +206,16 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - Real live hardware controls: **`appVideoSizeSet` (`0x40033E24`)** (`4.3K 12b / 2.7K / 1080p60 / 1080p30 / 720p120`), **Shutter (`AUTO, 1/30..1/4000`)**, **ISO (`AUTO, 100..3200`)**, **WB Lock (`sp5kAwbModeSet` `0x40443034`)**, **Framing Guides (`2.39:1 / 3x3 / Corners / Off`)**, **HUD Style (`PRO / CLEAN`)**, **Gyro Log**, **Beep (`0x4000CBA4`)**, **2-Step Safe Format SD (`0x4000AC9C` + `0x4000AD14`)**, **Live 198 MHz Q2 Re-Tune**, and **Graphical Live Battery Meter (`0x40893678`)**.
   - Hybrid Touch + 2-Button Navigation: Tap any left-rail tab, any setting card, or `< EXIT` directly — OR navigate hands-free with **Front `MODE` (next row / next tab)** and **Top `SHUTTER` (change / toggle / execute)**.
 
+### `TJT12052018_C6` — Native Panasonic LUMIX Dark-Mode RAW Video & `.DNG` Playback Mode
+- **Direct OSD Page 8 Framebuffer & Delete API Discovery:**
+  - Verified `sp5kGfxPageCapabGet(8, cap)` (`0x4044AEA8`) returns the raw cached DDR3 16-bit RGB565 (`0x0180`) OSD framebuffer (`cap[0] = pbuf`, `cap[1] = 240`, `cap[2] = 320`, physically rotated 270° matching `0x40015574` and `0x40015E0C`: `fb[vx * 240 + (239 - vy)] = rgb565`, followed by `FN_DCACHE_CLEAN` @ `0x4066D730` before `FN_OSD_REFRESH(1)`).
+  - Verified `sp5kFsFileDelete(path)` (`0x405C1F80`) directly from the stock firmware updater (`0x40013160` deleting `D:\SPHOST.BRN`) and `sp5kFsFileRead` (`0x405C2004`, open mode `0x10` `RDONLY`).
+- **Zero-Extra-BSS Architecture (`18,988/26,176 B` Cave 1, `2,648/2,720 B` Cave 2, `728/1,288 B` Cave 3, `0` NEON/VFP, `0x1FC = 0x729416cd`):**
+  - Reuses `st->ring_base` (always `0` while `ACT_IDLE`) to hold a heap-allocated `PbState` (~132 KB in DDR3 including the cached `320×174` RGB565 viewport and `20 KB` SD stripe buffer), freed cleanly on `< EXIT`.
+  - **Subsampled Direct Bayer → RGB565 Decoder:** Decodes `4.3K 12-bit RAW-ABC` (`.RVD` v2 & v3), `2K 8-bit Bayer` (`.RVD`), and `4.3K 16-bit Adobe DNG` (`D:\IMG_xxx.DNG`) using direct single-quad sub-block extraction (zero full-frame unpack, zero division in inner loop, integer `kGamma256` sRGB LUT for linear 12-bit/16-bit formats and direct companded mapping for 8-bit RAW, locked per-clip 97th-percentile AE + gray-world/daylight WB blend, and non-zero RGB565 `0x0841` color-key guard).
+  - **Async Video Playback & Hybrid Touch/2-Button UI:** Added 1-tap `▶ PB` button in the Viewfinder dock; background `thrCinWr` streams `.RVD` frames smoothly while touch (`< PREV`, `PLAY/PAUSE`, `NEXT >`, 2-step crimson `DEL?`, `< EXIT`, center tap) and physical buttons (`MODE` = next, `SHUTTER` = play/pause or exit) stay 100% responsive.
+  - **Host Unit Test Verified:** Compiled the exact C decoder against real hardware captures `captures/cinema_c2/CIN_000.RVD` (4.3K 12-bit), `captures/cinema_c3/CIN_001.RVD` (2K 8-bit), and a `write_native_dng_photo`-generated 4.3K 16-bit `.DNG` — verified `0` transparent pixels, `0` rotation-blit errors, and accurate color/exposure across all 3 formats.
+
 ---
 
 ## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)

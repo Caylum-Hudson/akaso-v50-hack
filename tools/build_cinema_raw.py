@@ -26,10 +26,10 @@ STOCK_BRN = (
     "AKASO_V50 Pro_20181205_V6/AKASO_V50 Pro_20181205_V6/SPHOST.BRN"
 )
 SRC_C = "firmware/src/cinema_raw.c"
-OUT_DIR = "firmware/builds/V6_CINEMA_05"
+OUT_DIR = "firmware/builds/V6_CINEMA_06"
 OBJ_O = os.path.join(OUT_DIR, "cinema_raw.o")
 OUT_BRN = os.path.join(OUT_DIR, "SPHOST.BRN")
-BUILD_VER = b"TJT12052018_C5\x00"
+BUILD_VER = b"TJT12052018_C6\x00"
 
 VA_VERSION_STR      = 0x407C94EB
 VA_HOOK_KEY         = 0x4003251C
@@ -126,6 +126,7 @@ def link_elf32_arm_tri(obj_path, base1_va, base2_va, base3_va):
 
     sec_va = {}
     sec_cave = {}
+    exec_ranges = []  # (cid, start_va, size) for SHF_EXECINSTR sections only
     blobs = {1: bytearray(), 2: bytearray(), 3: bytearray()}
     bases = {1: base1_va, 2: base2_va, 3: base3_va}
     curs  = {1: base1_va, 2: base2_va, 3: base3_va}
@@ -142,6 +143,8 @@ def link_elf32_arm_tri(obj_path, base1_va, base2_va, base3_va):
             blobs[cid].append(0); curs[cid] += 1
         sec_va[sh["idx"]] = curs[cid]
         sec_cave[sh["idx"]] = cid
+        if sh["sh_flags"] & 0x4:  # SHF_EXECINSTR
+            exec_ranges.append((cid, curs[cid], sh["sh_size"]))
         blobs[cid].extend(data[sh["sh_offset"]:sh["sh_offset"] + sh["sh_size"]])
         curs[cid] += sh["sh_size"]
 
@@ -215,7 +218,7 @@ def link_elf32_arm_tri(obj_path, base1_va, base2_va, base3_va):
                 raise RuntimeError(f"Unsupported ARM reloc type {r_type} for {sym['name']} @ 0x{P:x}")
 
     exports = {s["name"]: s["va"] for s in syms if s["name"] and s["va"] is not None}
-    return bytes(blobs[1]), bytes(blobs[2]), bytes(blobs[3]), exports
+    return bytes(blobs[1]), bytes(blobs[2]), bytes(blobs[3]), exports, exec_ranges
 
 
 def main():
@@ -237,7 +240,7 @@ def main():
     key_tramp_sz = 10 * 4
     code1_va = key_tramp_va + key_tramp_sz
 
-    blob1, blob2, blob3, exports = link_elf32_arm_tri(OBJ_O, code1_va, VA_CAVE2_START, VA_CAVE3_START)
+    blob1, blob2, blob3, exports, exec_ranges = link_elf32_arm_tri(OBJ_O, code1_va, VA_CAVE2_START, VA_CAVE3_START)
     va_on_shutter = exports["cinema_on_shutter"]
     va_on_frame   = exports["cinema_on_raw_frame"]
     va_on_key     = exports["cinema_on_key"]
@@ -332,15 +335,21 @@ def main():
     with open(OUT_BRN, "wb") as f:
         f.write(brn)
 
-    # Mandatory ISA safety check: 0 NEON/VFP across ALL 3 caves!
+    # Mandatory ISA safety check: 0 NEON/VFP across ALL executable code in ALL 3 caves!
     md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
     neon_hits = []
-    for base_va, buf in [(VA_CAVE1_START, full_cave1), (VA_CAVE2_START, blob2), (VA_CAVE3_START, blob3)]:
+    cave_map = {1: (code1_va, blob1), 2: (VA_CAVE2_START, blob2), 3: (VA_CAVE3_START, blob3)}
+    check_slices = [(VA_CAVE1_START, shutter_tramp_blob + key_tramp_blob)]
+    for cid, sva, ssz in exec_ranges:
+        cbase, cbuf = cave_map[cid]
+        off = sva - cbase
+        check_slices.append((sva, cbuf[off:off + ssz]))
+    for base_va, buf in check_slices:
         for i in range(0, len(buf), 4):
             insns = list(md.disasm(buf[i:i+4], base_va + i))
             if insns and insns[0].mnemonic.startswith("v"):
                 neon_hits.append(f"0x{insns[0].address:08x}: {insns[0].mnemonic} {insns[0].op_str}")
-    assert not neon_hits, f"NEON/VFP instructions found in cave! {neon_hits}"
+    assert not neon_hits, f"NEON/VFP instructions found in executable code! {neon_hits}"
 
     print(f"\nBuilt {OUT_BRN} ({len(brn)} bytes)")
     print(f"  Version         : {BUILD_VER.decode().rstrip(chr(0))}")

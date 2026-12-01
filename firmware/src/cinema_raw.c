@@ -1,28 +1,28 @@
 /*
- * AKASO V50 Pro V6 — Open CinemaRAW v5 / LUMIX Dark-Mode OS (TJT12052018_C5)
+ * AKASO V50 Pro V6 — Open CinemaRAW v6 / LUMIX Dark-Mode OS (TJT12052018_C6)
  *
- * Full ground-up UI & Settings redesign inspired by modern Panasonic LUMIX
- * (S5 II / GH6 / GH7) dark-mode cinema cameras — ZERO remnants of stock UI:
+ * Full ground-up UI, Settings & Native RAW Playback inspired by modern
+ * Panasonic LUMIX (S5 II / GH6 / GH7) dark-mode cinema cameras — ZERO old UI:
  *   - True custom 16-bit RGB565 dark-mode palette + translucent alpha HUD bars
  *     via direct sp5kGfxAttrSet (0x4044AFC8) & crisp ENGLISH_22.SFN typography.
- *   - Full-screen 4-Tab LUMIX Dark-Mode Settings UI (REC / EXP / MON / SYS):
- *       * Left sidebar rail (68 px) with 3 px LUMIX Gold active stripe
- *       * Right card list (4 rows x 42 px) with live hardware controls:
- *         Video Resolution (4.3K 12b / 2.7K / 1080p60 / 1080p30 / 720p120),
- *         Mode, Ring Buffer, 198 MHz Q2 SDIO, Shutter, ISO, WB Lock,
- *         Framing Guides (2.39:1 / 3x3 / Corners / Off), HUD Style, Gyro Log,
- *         Beep, 2-step safe Format SD, and live 198 MHz Re-Tune.
- *       * Seamless hybrid Touch + 2-Button navigation:
- *         Tap any tab/row/<EXIT, OR navigate hands-free with MODE (next) + SHUTTER (set).
+ *   - Full-screen 4-Tab LUMIX Dark-Mode Settings UI (REC / EXP / MON / SYS)
+ *     with live hardware controls & hybrid Touch + 2-Button navigation.
+ *   - Native Panasonic LUMIX Dark-Mode RAW Playback (ui_menu == 2):
+ *       * Plays .RVD RAW videos (4.3K 12-bit RAW-ABC & 2K 8-bit Bayer, v2/v3)
+ *         and views on-camera 16-bit .DNG photos directly on the 320x240 LCD!
+ *       * Direct-to-framebuffer RGB565 blitter (sp5kGfxPageCapabGet + D-cache
+ *         clean), integer sRGB gamma LUT (0 NEON/VFP), auto-exposure + WB.
+ *       * Async video playback (PLAY/PAUSE), < PREV / NEXT >, 2-step safe DEL
+ *         via sp5kFsFileDelete (0x405C1F80), and < EXIT.
  *   - Core Cinema Engine:
  *       * Fixed Q2 2D centroid 198.00 MHz SDR104 tuner ((l<<5)|0x08|p -> 64.26 MB/s)
  *       * 512-byte sector-aligned .RVD ("V50LAB03") + 120 MB DDR3 ring + prio 0x10 writer
  *       * Direct on-camera 4.3K 16-bit Adobe DNG 1.4 photos (D:\IMG_xxx.DNG)
  *
  * Tri-Cave Verified Placement (0 external callers, 0 NEON/VFP):
- *   - Cave 1 (core + UI): 0x403E5300..0x403EB940 (26,176 B)
- *   - Cave 2 (.text.dng): 0x403C2D00..0x403C37A0 (2,720 B)
- *   - Cave 3 (.text.sdio): 0x40026700..0x40026C08 (1,288 B)
+ *   - Cave 1 (core + UI + PB): 0x403E5300..0x403EB940 (26,176 B)
+ *   - Cave 2 (.text.dng)     : 0x403C2D00..0x403C37A0 (2,720 B)
+ *   - Cave 3 (.text.sdio)    : 0x40026700..0x40026C08 (1,288 B)
  * Persistent state: dead TestBench BSS 0x40902A48..0x40902A90 (72 B).
  */
 
@@ -30,9 +30,11 @@
 
 /* ---- Verified V6_181205 (TJT12052018_V6) firmware addresses ---- */
 #define FN_FS_OPEN          ((uint32_t (*)(const char *, uint32_t))0x405C1FB0)
+#define FN_FS_READ          ((uint32_t (*)(uint32_t, void *, uint32_t))0x405C2004)
 #define FN_FS_SEEK64        ((uint32_t (*)(uint32_t, uint64_t, uint32_t))0x405C2070)
 #define FN_FS_WRITE         ((uint32_t (*)(uint32_t, const void *, uint32_t))0x405C232C)
 #define FN_FS_CLOSE         ((uint32_t (*)(uint32_t))0x405C1F38)
+#define FN_FS_DELETE        ((uint32_t (*)(const char *))0x405C1F80)
 #define FN_FS_SIMPLE_WRITE  ((uint32_t (*)(const char *, const void *, uint32_t))0x405C238C)
 
 #define FN_OS_TIME_GET      ((uint32_t (*)(void))0x4066B4C8)
@@ -42,6 +44,7 @@
 #define FN_OS_THREAD_CREATE ((void *(*)(const char *, uint32_t, void (*)(uint32_t), uint32_t, uint32_t))0x4066DD2C)
 #define FN_MEMCPY           ((void *(*)(void *, const void *, uint32_t))0x4066D874)
 #define FN_MEMSET           ((void *(*)(void *, int32_t, uint32_t))0x4066D994)
+#define FN_DCACHE_CLEAN     ((void (*)(uint32_t, uint32_t))0x4066D730)
 
 /* Sensor, Exposure, WB, Gyro, Resolution & Media APIs */
 #define FN_AE_MODE_SET      ((uint32_t (*)(uint32_t, uint32_t))0x40442AEC)
@@ -69,7 +72,8 @@
 #define FN_SD_DRV_SET       ((void (*)(uint32_t))0x4063EBCC)
 #define FN_SD_PHASE_SET     ((void (*)(uint32_t))0x4063FCCC)
 
-/* Native OSD, Direct RGB565 GfxAttr, Font & Touchscreen APIs */
+/* Native OSD, Direct RGB565 GfxAttr, Framebuffer, Font & Touchscreen APIs */
+#define FN_GFX_CAPAB_GET    ((uint32_t (*)(uint32_t, uint32_t *))0x4044AEA8)
 #define FN_GFX_ATTR_SET     ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))0x4044AFC8)
 #define FN_OSD_TEXT_COLOR   ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x40015768)
 #define FN_OSD_FONT_SET     ((void (*)(const char *))0x40015778)
@@ -101,10 +105,16 @@
 #define TP_VF_SHUTTER       0xF1101030u /* Viewfinder: tap Shutter pill */
 #define TP_VF_ISO           0xF1101034u /* Viewfinder: tap ISO pill */
 #define TP_VF_MENU          0xF1101035u /* Viewfinder: tap MENU pill -> LUMIX Settings */
+#define TP_VF_PB            0xF1101036u /* Viewfinder: tap PB pill -> LUMIX Playback */
 #define TP_VF_CENTER        0xF1101032u /* Viewfinder: tap center -> exit edit focus */
 #define TP_MENU_EXIT        0xF1101040u /* Settings: tap < EXIT */
 #define TP_MENU_TAB0        0xF1101041u /* Settings: tabs 0..3 (REC/EXP/MON/SYS) */
 #define TP_MENU_ROW0        0xF1101048u /* Settings: rows 0..3 */
+#define TP_PB_EXIT          0xF1101050u /* Playback: tap < EXIT */
+#define TP_PB_PREV          0xF1101051u /* Playback: tap < PREV */
+#define TP_PB_PLAY          0xF1101052u /* Playback: tap PLAY / PAUSE (or center image) */
+#define TP_PB_NEXT          0xF1101053u /* Playback: tap NEXT > */
+#define TP_PB_DEL           0xF1101054u /* Playback: tap DEL / DEL? */
 
 /* ---- True 16-Bit RGB565 Modern Panasonic LUMIX Dark-Mode Palette ---- */
 #define RGB_TRANS           0x0000u
@@ -268,7 +278,70 @@ static const char * const kTabHdr[4]    = {
     "REC // CAPTURE", "EXP // EXPOSURE", "MON // DISPLAY", "SYS // SYSTEM"
 };
 
-static const char kBuildStr[16] = "TJT12052018_C5";
+static const char kBuildStr[16] = "TJT12052018_C6";
+
+/* Integer sRGB gamma LUT (i/255)^(1/2.2)*255 — zero floats, zero NEON/VFP */
+static const uint8_t kGamma256[256] = {
+      0,  21,  28,  34,  39,  43,  46,  50,  53,  56,  59,  61,  64,  66,  69,  71,
+     73,  75,  77,  79,  81,  83,  85,  87,  88,  90,  92,  93,  95,  97,  98, 100,
+    101, 103, 104, 105, 107, 108, 110, 111, 112, 114, 115, 116, 117, 119, 120, 121,
+    122, 123, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 136, 137, 138, 139,
+    140, 141, 142, 143, 144, 145, 146, 146, 147, 148, 149, 150, 151, 152, 153, 154,
+    155, 156, 156, 157, 158, 159, 160, 161, 162, 162, 163, 164, 165, 166, 167, 167,
+    168, 169, 170, 171, 171, 172, 173, 174, 174, 175, 176, 177, 177, 178, 179, 180,
+    180, 181, 182, 183, 183, 184, 185, 185, 186, 187, 188, 188, 189, 190, 190, 191,
+    192, 192, 193, 194, 194, 195, 196, 196, 197, 198, 198, 199, 200, 200, 201, 201,
+    202, 203, 203, 204, 205, 205, 206, 206, 207, 208, 208, 209, 209, 210, 211, 211,
+    212, 212, 213, 214, 214, 215, 215, 216, 216, 217, 218, 218, 219, 219, 220, 220,
+    221, 222, 222, 223, 223, 224, 224, 225, 225, 226, 226, 227, 227, 228, 229, 229,
+    230, 230, 231, 231, 232, 232, 233, 233, 234, 234, 235, 235, 236, 236, 237, 237,
+    238, 238, 239, 239, 240, 240, 241, 241, 242, 242, 243, 243, 244, 244, 245, 245,
+    246, 246, 247, 247, 248, 248, 249, 249, 249, 250, 250, 251, 251, 252, 252, 253,
+    253, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255
+};
+
+/* Heap-allocated LUMIX Playback State (stored in st->ring_base while ACT_IDLE -> 0 extra BSS!) */
+#define PB_MAX_ITEMS 64u
+#define PB_VIEW_Y    29u
+#define PB_VIEW_W    320u
+#define PB_VIEW_H    174u
+
+#define PB_FMT_RAW12 0u
+#define PB_FMT_RAW8  1u
+#define PB_FMT_DNG16 2u
+
+typedef struct {
+    uint16_t seq;
+    uint8_t  is_dng;
+    uint8_t  pad;
+} PbItem;
+
+typedef struct {
+    PbItem   items[PB_MAX_ITEMS];
+    uint16_t count;
+    uint16_t cur;
+    uint32_t total_frames;
+    uint32_t cur_frame;
+    uint32_t frame_bytes;
+    uint32_t hdr_sz;
+    uint32_t frm_hdr_sz;
+    uint32_t raw_w;
+    uint32_t raw_h;
+    uint32_t dng_strip_off;
+    uint32_t ae_gain_q8;       /* Locked per-clip auto-exposure gain (Q8) */
+    int32_t  meta_exp;
+    int32_t  meta_iso;
+    uint8_t  raw_fmt;          /* PB_FMT_RAW12 / PB_FMT_RAW8 / PB_FMT_DNG16 */
+    uint8_t  playing;          /* 1 while async .RVD video playback active */
+    uint8_t  del_confirm;      /* 1 when DEL? confirmation armed */
+    uint8_t  busy;             /* 1 while background thread decoding a frame */
+    uint8_t  need_decode;      /* 1 when fb_img needs decode from SD */
+    uint8_t  img_valid;        /* 1 when fb_img holds a decoded frame */
+    uint16_t wb_r_q8;          /* Locked per-clip R white-balance gain (Q8) */
+    uint16_t wb_b_q8;          /* Locked per-clip B white-balance gain (Q8) */
+    uint16_t fb_img[PB_VIEW_W * PB_VIEW_H]; /* 111,360 B decoded RGB565 viewport */
+    uint8_t  row_buf[20480];                /* 20 KB SD stripe/row read buffer */
+} PbState;
 
 __attribute__((noinline))
 static void fmt_u(uint32_t v, uint32_t digits, char *out) {
@@ -680,38 +753,49 @@ static void draw_lumix_viewfinder(void) {
         lumix_rect(286, 9, (int32_t)bw, 10, bcol, ALPHA_OPAQUE);
     }
 
-    /* 4. Bottom LUMIX Exposure & Menu Strip (y=204..239) */
+    /* 4. Bottom LUMIX Exposure, Playback & Menu Strip (y=204..239) */
     lumix_rect(0, 204, 320, 36, RGB_OBSIDIAN, ALPHA_BAR);
     lumix_line(0, 204, 319, 204, RGB_DIVIDER, ALPHA_OPAQUE);
 
-    /* Bottom-left: SHUTTER card */
+    /* Bottom-left: SHUTTER card (x=4..99, w=96) */
     uint8_t si = (st->sh_idx < NUM_SHUTTER) ? st->sh_idx : 0u;
     uint16_t sh_bg = (st->edit_focus == EDIT_SHUTTER) ? RGB_LUMIX_GOLD : RGB_CARD_BG;
     uint32_t sh_fg = (st->edit_focus == EDIT_SHUTTER) ? TCOL_BLACK : ((si > 0) ? TCOL_AMBER : TCOL_WHITE);
-    lumix_rect(4, 208, 112, 28, sh_bg, ALPHA_OPAQUE);
+    lumix_rect(4, 208, 96, 28, sh_bg, ALPHA_OPAQUE);
     if (si > 0 && st->edit_focus != EDIT_SHUTTER) lumix_rect(4, 208, 3, 28, RGB_LUMIX_GOLD, ALPHA_OPAQUE);
-    lumix_text(11, 212, sh_fg, kShutterPill[si]);
+    lumix_text(10, 212, sh_fg, kShutterPill[si]);
 
-    /* Bottom-middle: ISO card */
+    /* Bottom-middle-left: ISO card (x=104..201, w=98) */
     uint8_t ii = (st->iso_idx < NUM_ISO) ? st->iso_idx : 0u;
     uint16_t iso_bg = (st->edit_focus == EDIT_ISO) ? RGB_PRO_CYAN : RGB_CARD_BG;
     uint32_t iso_fg = (st->edit_focus == EDIT_ISO) ? TCOL_BLACK : ((ii > 0) ? TCOL_CYAN : TCOL_WHITE);
-    lumix_rect(120, 208, 112, 28, iso_bg, ALPHA_OPAQUE);
-    if (ii > 0 && st->edit_focus != EDIT_ISO) lumix_rect(120, 208, 3, 28, RGB_PRO_CYAN, ALPHA_OPAQUE);
-    lumix_text(127, 212, iso_fg, kIsoPill[ii]);
+    lumix_rect(104, 208, 98, 28, iso_bg, ALPHA_OPAQUE);
+    if (ii > 0 && st->edit_focus != EDIT_ISO) lumix_rect(104, 208, 3, 28, RGB_PRO_CYAN, ALPHA_OPAQUE);
+    lumix_text(110, 212, iso_fg, kIsoPill[ii]);
 
-    /* Bottom-right: LUMIX MENU card */
-    lumix_rect(236, 208, 80, 28, RGB_CARD_SEL, ALPHA_OPAQUE);
-    lumix_frame(236, 208, 80, 28, RGB_DIVIDER, ALPHA_OPAQUE);
-    lumix_text(249, 212, TCOL_WHITE, "MENU");
+    /* Bottom-middle-right: LUMIX PLAYBACK card (x=206..257, w=52) */
+    lumix_rect(206, 208, 52, 28, RGB_CARD_BG, ALPHA_OPAQUE);
+    lumix_rect(206, 208, 3, 28, RGB_PRO_CYAN, ALPHA_OPAQUE);
+    lumix_frame(206, 208, 52, 28, RGB_DIVIDER, ALPHA_OPAQUE);
+    /* Crisp minimalist play triangle icon beside PB */
+    lumix_rect(214, 217, 2, 10, RGB_PRO_CYAN, ALPHA_OPAQUE);
+    lumix_rect(216, 219, 2,  6, RGB_PRO_CYAN, ALPHA_OPAQUE);
+    lumix_rect(218, 221, 2,  2, RGB_PRO_CYAN, ALPHA_OPAQUE);
+    lumix_text(224, 212, TCOL_CYAN, "PB");
+
+    /* Bottom-right: LUMIX MENU card (x=262..315, w=54) */
+    lumix_rect(262, 208, 54, 28, RGB_CARD_SEL, ALPHA_OPAQUE);
+    lumix_frame(262, 208, 54, 28, RGB_DIVIDER, ALPHA_OPAQUE);
+    lumix_text(266, 212, TCOL_WHITE, "MENU");
 
     /* 5. Register Viewfinder Touch Zones */
     FN_TP_DEL(-1, 0u);
     FN_TP_ADD(  0u,   0u, 116u,  34u, TP_VF_MODE,    1u, 1u, 0u, 0u, 0u);
-    FN_TP_ADD(  0u, 200u, 118u,  40u, TP_VF_SHUTTER, 2u, 1u, 0u, 0u, 0u);
-    FN_TP_ADD(118u, 200u, 116u,  40u, TP_VF_ISO,     3u, 1u, 0u, 0u, 0u);
-    FN_TP_ADD(234u, 200u,  86u,  40u, TP_VF_MENU,    4u, 1u, 0u, 0u, 0u);
-    FN_TP_ADD( 12u,  36u, 296u, 162u, TP_VF_CENTER,  5u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD(  0u, 200u, 102u,  40u, TP_VF_SHUTTER, 2u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD(102u, 200u, 102u,  40u, TP_VF_ISO,     3u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD(204u, 200u,  56u,  40u, TP_VF_PB,      4u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD(260u, 200u,  60u,  40u, TP_VF_MENU,    5u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD( 12u,  36u, 296u, 162u, TP_VF_CENTER,  6u, 1u, 0u, 0u, 0u);
 }
 
 /* ---- Modern Panasonic LUMIX Full-Screen Dark-Mode Settings UI ---- */
@@ -833,12 +917,552 @@ static void draw_lumix_settings(void) {
     }
 }
 
+/* Forward declarations for Playback + Capture */
+static void make_filename(char *out, const char *prefix, uint32_t seq, const char *ext);
+static void trigger_hud_redraw(void);
+static void cinema_writer_thread(uint32_t arg);
+
+/* ============================================================================
+ * NATIVE PANASONIC LUMIX DARK-MODE RAW PLAYBACK ENGINE (ui_menu == 2)
+ * Supports .RVD (V50LAB03 & legacy V50LAB02, 4.3K 12-bit RAW-ABC & 2K 8-bit)
+ * and on-camera 16-bit .DNG photos — direct RGB565 OSD Page 8 framebuffer blit!
+ * ============================================================================ */
+
+static inline uint16_t rd16(const uint8_t *p, uint32_t off) {
+    return (uint16_t)((uint32_t)p[off] | ((uint32_t)p[off + 1u] << 8));
+}
+
+static inline uint32_t rd32(const uint8_t *p, uint32_t off) {
+    return (uint32_t)p[off] | ((uint32_t)p[off + 1u] << 8)
+         | ((uint32_t)p[off + 2u] << 16) | ((uint32_t)p[off + 3u] << 24);
+}
+
+static uint32_t pb_sub_px(const uint8_t *s, uint32_t idx) {
+    uint32_t mn = (uint32_t)s[0] | (((uint32_t)s[1] & 0x0Fu) << 8);
+    uint32_t dl = ((uint32_t)s[1] >> 4) | ((uint32_t)s[2] << 4);
+    const uint8_t *p = s + 3u + (idx >> 2) * 3u;
+    uint32_t v24 = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+    uint32_t q = (v24 >> ((idx & 3u) * 6u)) & 0x3Fu;
+    return mn + ((dl * q) >> 6);
+}
+
+static uint16_t pb_pack_rgb565(uint32_t r12, uint32_t g12, uint32_t b12,
+                               uint32_t gain_q8, uint32_t rw_q8, uint32_t bw_q8,
+                               uint32_t apply_gamma) {
+    uint32_t r = (((r12 * rw_q8) >> 8) * gain_q8) >> 8;
+    uint32_t g = (g12 * gain_q8) >> 8;
+    uint32_t b = (((b12 * bw_q8) >> 8) * gain_q8) >> 8;
+    if (r > 255u) r = 255u;
+    if (g > 255u) g = 255u;
+    if (b > 255u) b = 255u;
+    uint32_t rg = apply_gamma ? kGamma256[r] : r;
+    uint32_t gg = apply_gamma ? kGamma256[g] : g;
+    uint32_t bg = apply_gamma ? kGamma256[b] : b;
+    uint16_t px = (uint16_t)(((rg & 0xF8u) << 8) | ((gg & 0xFCu) << 3) | (bg >> 3));
+    return (px == 0u) ? RGB_OBSIDIAN : px; /* Never 0x0000 color-key transparent! */
+}
+
+static void pb_make_item_path(const PbItem *it, char *out) {
+    if (it->is_dng) make_filename(out, "IMG", it->seq, "DNG");
+    else            make_filename(out, "CIN", it->seq, "RVD");
+}
+
+static void pb_scan_media(PbState *pb) {
+    volatile CinemaState *st = CST;
+    pb->count = 0u;
+    char fname[20];
+    uint32_t start = (st->file_seq > 50u) ? (uint32_t)(st->file_seq - 50u) : 0u;
+    uint32_t end = start + 100u;
+    if (end > 1000u) end = 1000u;
+
+    for (uint32_t s = start; s < end && pb->count < PB_MAX_ITEMS; s++) {
+        make_filename(fname, "CIN", s, "RVD");
+        uint32_t fd = FN_FS_OPEN(fname, 0x10u);
+        if (fd != 0u) {
+            FN_FS_CLOSE(fd);
+            pb->items[pb->count].seq = (uint16_t)s;
+            pb->items[pb->count].is_dng = 0u;
+            pb->count++;
+        }
+        if (pb->count >= PB_MAX_ITEMS) break;
+        make_filename(fname, "IMG", s, "DNG");
+        fd = FN_FS_OPEN(fname, 0x10u);
+        if (fd != 0u) {
+            FN_FS_CLOSE(fd);
+            pb->items[pb->count].seq = (uint16_t)s;
+            pb->items[pb->count].is_dng = 1u;
+            pb->count++;
+        }
+    }
+    if (pb->count > 0u) {
+        if (pb->cur >= pb->count) pb->cur = (uint16_t)(pb->count - 1u);
+    } else {
+        pb->cur = 0u;
+    }
+}
+
+static uint32_t pb_parse_current(PbState *pb, uint32_t fd) {
+    if (pb->count == 0u) return 0u;
+    const PbItem *it = &pb->items[pb->cur];
+    uint8_t *hdr = pb->row_buf;
+    FN_FS_SEEK64(fd, 0ULL, 0u);
+    if (FN_FS_READ(fd, hdr, 512u) < 64u) return 0u;
+
+    if (it->is_dng) {
+        if (hdr[0] != 'I' || hdr[1] != 'I') return 0u;
+        uint32_t n_ifd = rd16(hdr, 8u);
+        if (n_ifd > 32u) n_ifd = 32u;
+        pb->raw_w = 4320u; pb->raw_h = 2416u; pb->dng_strip_off = 512u;
+        for (uint32_t i = 0; i < n_ifd; i++) {
+            uint32_t o = 10u + i * 12u;
+            uint16_t tag = rd16(hdr, o);
+            uint32_t val = rd32(hdr, o + 8u);
+            if (tag == 256u)      pb->raw_w = val;
+            else if (tag == 257u) pb->raw_h = val;
+            else if (tag == 273u) pb->dng_strip_off = val;
+        }
+        pb->raw_fmt = PB_FMT_DNG16;
+        pb->total_frames = 1u;
+        pb->cur_frame = 0u;
+        pb->frame_bytes = pb->raw_w * pb->raw_h * 2u;
+        pb->hdr_sz = pb->dng_strip_off;
+        pb->frm_hdr_sz = 0u;
+        pb->meta_exp = -1; pb->meta_iso = -1;
+        return 1u;
+    }
+
+    /* .RVD: V50LAB03 (512B aligned) or legacy V50LAB02 (64B/32B) */
+    if (hdr[0] == 'V' && hdr[1] == '5' && hdr[2] == '0' && hdr[7] == '3') {
+        pb->hdr_sz = 512u; pb->frm_hdr_sz = 512u;
+    } else if (hdr[0] == 'V' && hdr[1] == '5' && hdr[2] == '0' && hdr[7] == '2') {
+        pb->hdr_sz = 64u; pb->frm_hdr_sz = 32u;
+    } else {
+        return 0u;
+    }
+    pb->total_frames = rd32(hdr, 24u);
+    if (pb->total_frames == 0u) pb->total_frames = 1u;
+    pb->meta_exp = (int32_t)rd32(hdr, 32u);
+    pb->meta_iso = (int32_t)rd32(hdr, 36u);
+    pb->frame_bytes = rd32(hdr, 48u);
+    if (pb->frame_bytes == 0u) {
+        uint8_t fh[32];
+        FN_FS_SEEK64(fd, (uint64_t)pb->hdr_sz, 0u);
+        if (FN_FS_READ(fd, fh, 32u) == 32u) pb->frame_bytes = rd32(fh, 12u);
+    }
+    if (pb->frame_bytes == 9789632u)      { pb->raw_w = 4320u; pb->raw_h = 2416u; pb->raw_fmt = PB_FMT_RAW12; }
+    else if (pb->frame_bytes == 7776000u) { pb->raw_w = 3840u; pb->raw_h = 2160u; pb->raw_fmt = PB_FMT_RAW12; }
+    else if (pb->frame_bytes == 2626560u) { pb->raw_w = 2160u; pb->raw_h = 1216u; pb->raw_fmt = PB_FMT_RAW8; }
+    else if (pb->frame_bytes == 2461696u) { pb->raw_w = 2160u; pb->raw_h = 1216u; pb->raw_fmt = PB_FMT_RAW12; }
+    else return 0u;
+
+    if (pb->cur_frame >= pb->total_frames) pb->cur_frame = 0u;
+    return 1u;
+}
+
+static void pb_read_quad_from_rowbuf(const PbState *pb, uint32_t sx, uint32_t *ro, uint32_t *go, uint32_t *bo) {
+    const uint8_t *rb = pb->row_buf;
+    if (pb->raw_fmt == PB_FMT_RAW12) {
+        uint32_t bx = sx >> 4;
+        uint32_t lx = (sx & 15u) >> 1;
+        const uint8_t *mb = rb + bx * 60u;
+        uint32_t r  = pb_sub_px(mb + 30u, lx);
+        uint32_t b  = pb_sub_px(mb + 45u, lx);
+        uint32_t g1 = (lx < 4u) ? pb_sub_px(mb, lx)       : pb_sub_px(mb + 15u, lx - 4u);
+        uint32_t g2 = (lx < 4u) ? pb_sub_px(mb, 4u + lx)  : pb_sub_px(mb + 15u, lx);
+        uint32_t g  = (g1 + g2) >> 1;
+        *ro = (r > 64u) ? (r - 64u) : 0u;
+        *go = (g > 64u) ? (g - 64u) : 0u;
+        *bo = (b > 64u) ? (b - 64u) : 0u;
+    } else if (pb->raw_fmt == PB_FMT_RAW8) {
+        const uint8_t *r0 = rb;
+        const uint8_t *r1 = rb + pb->raw_w;
+        uint32_t r = r0[sx], g = ((uint32_t)r0[sx + 1u] + (uint32_t)r1[sx]) >> 1, b = r1[sx + 1u];
+        *ro = (r > 4u) ? ((r - 4u) << 4) : 0u;
+        *go = (g > 4u) ? ((g - 4u) << 4) : 0u;
+        *bo = (b > 4u) ? ((b - 4u) << 4) : 0u;
+    } else { /* PB_FMT_DNG16 */
+        const uint16_t *r0 = (const uint16_t *)rb;
+        const uint16_t *r1 = r0 + pb->raw_w;
+        uint32_t r = r0[sx], g = ((uint32_t)r0[sx + 1u] + (uint32_t)r1[sx]) >> 1, b = r1[sx + 1u];
+        *ro = (r > 64u) ? (r - 64u) : 0u;
+        *go = (g > 64u) ? (g - 64u) : 0u;
+        *bo = (b > 64u) ? (b - 64u) : 0u;
+    }
+}
+
+static uint32_t pb_read_src_stripe(PbState *pb, uint32_t fd, uint64_t payload_off, uint32_t sy) {
+    uint64_t off;
+    uint32_t bytes;
+    if (pb->raw_fmt == PB_FMT_RAW12) {
+        uint32_t stripe_b = (((pb->raw_w >> 4) * 60u) + 15u) & ~15u;
+        off = payload_off + (uint64_t)(sy >> 2) * (uint64_t)stripe_b;
+        bytes = stripe_b;
+    } else if (pb->raw_fmt == PB_FMT_RAW8) {
+        off = payload_off + (uint64_t)(sy & ~1u) * (uint64_t)pb->raw_w;
+        bytes = pb->raw_w * 2u;
+    } else { /* PB_FMT_DNG16 */
+        off = payload_off + (uint64_t)(sy & ~1u) * (uint64_t)pb->raw_w * 2ULL;
+        bytes = pb->raw_w * 4u;
+    }
+    if (bytes > sizeof(pb->row_buf)) return 0u;
+    FN_FS_SEEK64(fd, off, 0u);
+    return (FN_FS_READ(fd, pb->row_buf, bytes) == bytes) ? 1u : 0u;
+}
+
+__attribute__((noinline))
+static uint32_t pb_decode_current(PbState *pb, uint32_t recompute_ae) {
+    if (pb->count == 0u) { pb->img_valid = 0u; return 0u; }
+    char fname[20];
+    pb_make_item_path(&pb->items[pb->cur], fname);
+    uint32_t fd = FN_FS_OPEN(fname, 0x10u);
+    if (fd == 0u) { pb->img_valid = 0u; return 0u; }
+
+    if (!pb_parse_current(pb, fd)) {
+        FN_FS_CLOSE(fd);
+        pb->img_valid = 0u;
+        return 0u;
+    }
+
+    uint64_t payload_off;
+    if (pb->raw_fmt == PB_FMT_DNG16) {
+        payload_off = (uint64_t)pb->dng_strip_off;
+    } else {
+        uint64_t stride = (uint64_t)pb->frm_hdr_sz + (uint64_t)pb->frame_bytes;
+        payload_off = (uint64_t)pb->hdr_sz + (uint64_t)pb->cur_frame * stride + (uint64_t)pb->frm_hdr_sz;
+    }
+
+    /* Fast sparse 12x32 auto-exposure + WB pass (locked on frame 0 per clip!) */
+    if (recompute_ae || pb->ae_gain_q8 == 0u) {
+        uint16_t hist[64];
+        FN_MEMSET(hist, 0, sizeof(hist));
+        uint32_t sum_r = 0u, sum_g = 0u, sum_b = 0u, cnt_wb = 0u, total_s = 0u;
+        for (uint32_t i = 0; i < 12u; i++) {
+            uint32_t sy = (((i * 2u + 1u) * pb->raw_h) / 24u) & ~3u;
+            if (!pb_read_src_stripe(pb, fd, payload_off, sy)) continue;
+            for (uint32_t j = 0; j < 32u; j++) {
+                uint32_t sx = (((j * 2u + 1u) * pb->raw_w) / 64u) & ~1u;
+                uint32_t r, g, b;
+                pb_read_quad_from_rowbuf(pb, sx, &r, &g, &b);
+                uint32_t bin = g >> 6;
+                if (bin > 63u) bin = 63u;
+                hist[bin]++;
+                total_s++;
+                if (g > 20u && r < 3800u && g < 3800u && b < 3800u) {
+                    sum_r += r; sum_g += g; sum_b += b; cnt_wb++;
+                }
+            }
+        }
+        uint32_t p97 = 1600u;
+        if (total_s > 0u) {
+            uint32_t target = (total_s >> 5) + 1u; /* ~97th percentile */
+            uint32_t acc = 0u;
+            for (int32_t k = 63; k >= 0; k--) {
+                acc += hist[k];
+                if (acc >= target) { p97 = ((uint32_t)k + 1u) << 6; break; }
+            }
+        }
+        if (p97 < 160u)  p97 = 160u;
+        if (p97 > 3900u) p97 = 3900u;
+        pb->ae_gain_q8 = (242u * 256u) / p97;
+        uint32_t rw = 376u, bw = 427u; /* Panasonic MN34110 daylight default */
+        if (cnt_wb >= 16u && sum_r > 0u && sum_b > 0u) {
+            uint32_t r_est = (sum_g << 8) / sum_r;
+            uint32_t b_est = (sum_g << 8) / sum_b;
+            rw = (r_est + 376u) >> 1;
+            bw = (b_est + 427u) >> 1;
+            if (rw < 260u) rw = 260u;
+            if (rw > 520u) rw = 520u;
+            if (bw < 280u) bw = 280u;
+            if (bw > 560u) bw = 560u;
+        }
+        pb->wb_r_q8 = (uint16_t)rw;
+        pb->wb_b_q8 = (uint16_t)bw;
+    }
+    uint32_t gain_q8 = pb->ae_gain_q8;
+    uint32_t rw_q8 = pb->wb_r_q8 ? (uint32_t)pb->wb_r_q8 : 376u;
+    uint32_t bw_q8 = pb->wb_b_q8 ? (uint32_t)pb->wb_b_q8 : 427u;
+
+    /* Decode 320 x 174 viewport directly into pb->fb_img */
+    uint32_t last_sy = 0xFFFFFFFFu;
+    for (uint32_t dy = 0; dy < PB_VIEW_H; dy++) {
+        uint32_t sy = (dy * pb->raw_h) / PB_VIEW_H;
+        uint32_t key_sy = (pb->raw_fmt == PB_FMT_RAW12) ? (sy & ~3u) : (sy & ~1u);
+        if (key_sy != last_sy) {
+            if (!pb_read_src_stripe(pb, fd, payload_off, key_sy)) {
+                FN_MEMSET(pb->fb_img + dy * PB_VIEW_W, 0x08, PB_VIEW_W * 2u);
+                continue;
+            }
+            last_sy = key_sy;
+        }
+        uint32_t apply_gamma = (pb->raw_fmt != PB_FMT_RAW8) ? 1u : 0u;
+        uint16_t *dst = pb->fb_img + dy * PB_VIEW_W;
+        for (uint32_t dx = 0; dx < PB_VIEW_W; dx++) {
+            uint32_t sx = ((dx * pb->raw_w) / PB_VIEW_W) & ~1u;
+            uint32_t r, g, b;
+            pb_read_quad_from_rowbuf(pb, sx, &r, &g, &b);
+            dst[dx] = pb_pack_rgb565(r, g, b, gain_q8, rw_q8, bw_q8, apply_gamma);
+        }
+    }
+
+    FN_FS_CLOSE(fd);
+    pb->need_decode = 0u;
+    pb->img_valid = 1u;
+    return 1u;
+}
+
+static void pb_blit_viewport(const PbState *pb) {
+    uint32_t cap[16];
+    FN_MEMSET(cap, 0, sizeof(cap));
+    if (FN_GFX_CAPAB_GET(8u, cap) != 0u || cap[0] == 0u) return;
+
+    uint16_t *fb = (uint16_t *)cap[0];
+    uint32_t fw = cap[1], fh = cap[2];
+
+    if (fw == 240u && fh >= 320u) {
+        /* Native V50 Pro LCD: physical 240x320 rotated 270 deg -> hx = 239 - vy, hy = vx */
+        for (uint32_t vy = 0; vy < PB_VIEW_H; vy++) {
+            const uint16_t *src = pb->fb_img + vy * PB_VIEW_W;
+            uint32_t hx = 239u - (PB_VIEW_Y + vy);
+            uint16_t *col = fb + hx;
+            for (uint32_t vx = 0; vx < PB_VIEW_W; vx++) {
+                col[vx * 240u] = src[vx];
+            }
+        }
+    } else if (fw >= 320u && fh >= 240u) {
+        /* Landscape display (e.g. HDMI) */
+        for (uint32_t vy = 0; vy < PB_VIEW_H; vy++) {
+            FN_MEMCPY(fb + (PB_VIEW_Y + vy) * fw, pb->fb_img + vy * PB_VIEW_W, PB_VIEW_W * 2u);
+        }
+    }
+    FN_DCACHE_CLEAN(cap[0], fw * fh * 2u);
+}
+
+static void pb_draw_header_and_scrubber(const PbState *pb) {
+    /* Top Header Bar (y=0..28) */
+    lumix_rect(0, 0, 320, 28, RGB_HEADER_BG, ALPHA_OPAQUE);
+    lumix_line(0, 28, 319, 28, RGB_DIVIDER, ALPHA_OPAQUE);
+
+    if (pb->count > 0u) {
+        const PbItem *it = &pb->items[pb->cur];
+        uint16_t stripe = it->is_dng ? RGB_PRO_CYAN : RGB_CINEMA_RED;
+        lumix_rect(4, 3, 106, 22, RGB_CARD_BG, ALPHA_OPAQUE);
+        lumix_rect(4, 3, 4, 22, stripe, ALPHA_OPAQUE);
+
+        char name[12];
+        if (it->is_dng) { name[0]='I'; name[1]='M'; name[2]='G'; }
+        else            { name[0]='C'; name[1]='I'; name[2]='N'; }
+        name[3] = '_';
+        fmt_u(it->seq, 3u, &name[4]);
+        name[7] = 0;
+        lumix_text(13, 4, TCOL_WHITE, name);
+
+        /* Top-center: Resolution + Frame/Index Counter */
+        char meta[16];
+        if (pb->raw_w >= 4000u)      { meta[0]='4'; meta[1]='.'; meta[2]='3'; meta[3]='K'; meta[4]=' '; }
+        else if (pb->raw_w >= 3800u) { meta[0]='4'; meta[1]='K'; meta[2]=' '; meta[3]=' '; meta[4]=' '; }
+        else                         { meta[0]='2'; meta[1]='K'; meta[2]=' '; meta[3]=' '; meta[4]=' '; }
+
+        if (it->is_dng) {
+            meta[5]='D'; meta[6]='N'; meta[7]='G'; meta[8]=0;
+            lumix_text(118, 4, TCOL_CYAN, meta);
+        } else {
+            uint32_t cf = pb->cur_frame + 1u;
+            uint32_t tf = pb->total_frames;
+            if (cf > 99u) cf = 99u;
+            if (tf > 99u) tf = 99u;
+            fmt_u(cf, 2u, &meta[5]); meta[7] = '/'; fmt_u(tf, 2u, &meta[8]); meta[10] = 0;
+            lumix_text(118, 4, pb->playing ? TCOL_AMBER : TCOL_LGRAY, meta);
+        }
+    } else {
+        lumix_rect(4, 3, 4, 22, RGB_LUMIX_GOLD, ALPHA_OPAQUE);
+        lumix_text(14, 4, TCOL_WHITE, "PLAYBACK");
+    }
+
+    /* Top-right < EXIT pill */
+    lumix_rect(240, 3, 76, 22, RGB_CARD_SEL, ALPHA_OPAQUE);
+    lumix_frame(240, 3, 76, 22, RGB_CINEMA_RED, ALPHA_OPAQUE);
+    lumix_text(248, 4, TCOL_WHITE, "< EXIT");
+
+    /* 2px LUMIX Gold Video Scrubber Progress Bar at bottom edge of viewport */
+    if (pb->count > 0u && !pb->items[pb->cur].is_dng && pb->total_frames > 1u) {
+        lumix_rect(0, 201, 320, 3, RGB_HEADER_BG, ALPHA_OPAQUE);
+        uint32_t pw = ((pb->cur_frame + 1u) * 320u) / pb->total_frames;
+        if (pw < 4u) pw = 4u;
+        if (pw > 320u) pw = 320u;
+        lumix_rect(0, 201, (int32_t)pw, 3, RGB_LUMIX_GOLD, ALPHA_OPAQUE);
+    }
+}
+
+static void draw_lumix_playback(void) {
+    volatile CinemaState *st = CST;
+    PbState *pb = (PbState *)st->ring_base;
+    if (!pb) return;
+
+    if (pb->need_decode && pb->count > 0u) {
+        pb_decode_current(pb, 1u);
+    }
+
+    FN_OSD_CLEAR();
+    ensure_lumix_font();
+
+    /* 1. Full matte obsidian canvas */
+    lumix_rect(0, 0, 320, 240, RGB_OBSIDIAN, ALPHA_OPAQUE);
+
+    /* 2. Blit decoded RAW frame directly into OSD Page 8 framebuffer (y=29..202) */
+    if (pb->count > 0u && pb->img_valid) {
+        pb_blit_viewport(pb);
+        /* Subtle translucent gallery counter badge when paused (top-left of image) */
+        if (!pb->playing) {
+            char idx_s[12];
+            idx_s[0] = '#';
+            fmt_u((uint32_t)pb->cur + 1u, 2u, &idx_s[1]);
+            idx_s[3] = '/';
+            fmt_u((uint32_t)pb->count, 2u, &idx_s[4]);
+            idx_s[6] = 0;
+            lumix_rect(6, 174, 72, 22, RGB_HEADER_BG, ALPHA_BAR);
+            lumix_text(11, 176, TCOL_LGRAY, idx_s);
+        }
+    } else if (pb->count == 0u) {
+        lumix_rect(36, 82, 248, 68, RGB_CARD_BG, ALPHA_OPAQUE);
+        lumix_frame(36, 82, 248, 68, RGB_DIVIDER, ALPHA_OPAQUE);
+        lumix_rect(36, 82, 4, 68, RGB_LUMIX_GOLD, ALPHA_OPAQUE);
+        lumix_text(58, 94, TCOL_AMBER, "NO RAW FILES ON SD");
+        lumix_text(54, 122, TCOL_LGRAY, "SHOOT RAW VID OR DNG");
+    } else {
+        lumix_rect(56, 94, 208, 44, RGB_CARD_BG, ALPHA_OPAQUE);
+        lumix_frame(56, 94, 208, 44, RGB_CINEMA_RED, ALPHA_OPAQUE);
+        lumix_text(82, 106, TCOL_RED, "DECODE ERROR");
+    }
+
+    /* 3. Top Header & Scrubber */
+    pb_draw_header_and_scrubber(pb);
+
+    /* 4. Bottom LUMIX Playback Control Dock (y=204..239) */
+    lumix_rect(0, 204, 320, 36, RGB_OBSIDIAN, ALPHA_OPAQUE);
+    lumix_line(0, 204, 319, 204, RGB_DIVIDER, ALPHA_OPAQUE);
+
+    /* < PREV (x=4, w=74) */
+    lumix_rect(4, 208, 74, 28, RGB_CARD_BG, ALPHA_OPAQUE);
+    lumix_frame(4, 208, 74, 28, RGB_DIVIDER, ALPHA_OPAQUE);
+    lumix_text(10, 212, TCOL_WHITE, "< PREV");
+
+    /* PLAY / PAUSE / DNG (x=82, w=78) */
+    uint8_t is_vid = (pb->count > 0u && !pb->items[pb->cur].is_dng && pb->total_frames > 1u);
+    uint16_t pbg = (is_vid && pb->playing) ? RGB_LUMIX_GOLD : RGB_CARD_SEL;
+    uint32_t pfg = (is_vid && pb->playing) ? TCOL_BLACK : (is_vid ? TCOL_AMBER : TCOL_CYAN);
+    lumix_rect(82, 208, 78, 28, pbg, ALPHA_OPAQUE);
+    lumix_frame(82, 208, 78, 28, is_vid ? RGB_LUMIX_GOLD : RGB_DIVIDER, ALPHA_OPAQUE);
+    lumix_text(92, 212, pfg, is_vid ? (pb->playing ? "PAUSE" : "PLAY") : "PHOTO");
+
+    /* NEXT > (x=164, w=74) */
+    lumix_rect(164, 208, 74, 28, RGB_CARD_BG, ALPHA_OPAQUE);
+    lumix_frame(164, 208, 74, 28, RGB_DIVIDER, ALPHA_OPAQUE);
+    lumix_text(170, 212, TCOL_WHITE, "NEXT >");
+
+    /* DEL / DEL? (x=242, w=74) */
+    uint16_t dbg = pb->del_confirm ? RGB_CINEMA_RED : RGB_CARD_BG;
+    uint16_t dfr = pb->del_confirm ? RGB_PURE_WHITE : RGB_CINEMA_RED;
+    lumix_rect(242, 208, 74, 28, dbg, ALPHA_OPAQUE);
+    lumix_frame(242, 208, 74, 28, dfr, ALPHA_OPAQUE);
+    lumix_text(pb->del_confirm ? 252 : 258, 212, pb->del_confirm ? TCOL_WHITE : TCOL_RED,
+               pb->del_confirm ? "DEL?" : "DEL");
+
+    /* 5. Register Playback Touch Zones */
+    FN_TP_DEL(-1, 0u);
+    FN_TP_ADD(236u,   0u,  84u,  34u, TP_PB_EXIT, 1u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD(  0u, 200u,  80u,  40u, TP_PB_PREV, 2u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD( 80u, 200u,  82u,  40u, TP_PB_PLAY, 3u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD(162u, 200u,  78u,  40u, TP_PB_NEXT, 4u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD(240u, 200u,  80u,  40u, TP_PB_DEL,  5u, 1u, 0u, 0u, 0u);
+    FN_TP_ADD( 12u,  34u, 296u, 166u, TP_PB_PLAY, 6u, 1u, 0u, 0u, 0u);
+}
+
+static void pb_draw_playing_frame(PbState *pb) {
+    volatile CinemaState *st = CST;
+    if (st->hud_busy || st->ui_menu != 2u || *PTR_MENU_STATE != 0u) return;
+    st->hud_busy = 1;
+    FN_OSD_REFRESH(0u);
+    ensure_lumix_font();
+    pb_blit_viewport(pb);
+    pb_draw_header_and_scrubber(pb);
+    FN_OSD_REFRESH(1u);
+    st->hud_busy = 0;
+}
+
+static void pb_enter(void) {
+    volatile CinemaState *st = CST;
+    if (st->active != ACT_IDLE || st->ring_base != 0u) return;
+    PbState *pb = (PbState *)FN_OS_MEM_ALLOC(sizeof(PbState));
+    if (!pb) return;
+    FN_MEMSET(pb, 0, sizeof(PbState));
+    pb_scan_media(pb);
+    if (pb->count > 0u) pb->cur = (uint16_t)(pb->count - 1u); /* Open newest file first */
+    pb->need_decode = 1u;
+    st->ring_base = (uint32_t)pb;
+    st->ui_menu = 2u;
+    if (!st->wr_started) {
+        st->wr_started = 1;
+        FN_OS_THREAD_CREATE("thrCinWr", 0x10u, cinema_writer_thread, 1u, 0x1000u);
+    }
+    trigger_hud_redraw();
+}
+
+static void pb_exit(void) {
+    volatile CinemaState *st = CST;
+    PbState *pb = (PbState *)st->ring_base;
+    if (pb) {
+        pb->playing = 0u;
+        __sync_synchronize();
+        for (uint32_t w = 0; w < 80u && (pb->busy || st->hud_busy); w++) {
+            FN_OS_SLEEP_MS(5u);
+        }
+        st->ui_menu = 0u;
+        st->ring_base = 0u;
+        FN_OS_MEM_FREE(pb);
+    } else {
+        st->ui_menu = 0u;
+    }
+    trigger_hud_redraw();
+}
+
+static void pb_step_item(PbState *pb, int32_t delta) {
+    pb->playing = 0u;
+    pb->del_confirm = 0u;
+    __sync_synchronize();
+    for (uint32_t w = 0; w < 60u && pb->busy; w++) FN_OS_SLEEP_MS(5u);
+    if (pb->count == 0u) return;
+    int32_t nxt = (int32_t)pb->cur + delta;
+    if (nxt < 0) nxt = (int32_t)pb->count - 1;
+    else if (nxt >= (int32_t)pb->count) nxt = 0;
+    pb->cur = (uint16_t)nxt;
+    pb->cur_frame = 0u;
+    pb->ae_gain_q8 = 0u;
+    pb->need_decode = 1u;
+    trigger_hud_redraw();
+}
+
+static void pb_delete_current(PbState *pb) {
+    if (pb->count == 0u) return;
+    pb->playing = 0u;
+    for (uint32_t w = 0; w < 60u && pb->busy; w++) FN_OS_SLEEP_MS(5u);
+    char fname[20];
+    pb_make_item_path(&pb->items[pb->cur], fname);
+    FN_FS_DELETE(fname);
+    pb->del_confirm = 0u;
+    pb_scan_media(pb);
+    pb->cur_frame = 0u;
+    pb->ae_gain_q8 = 0u;
+    pb->need_decode = 1u;
+    trigger_hud_redraw();
+}
+
 static void draw_cinema_ui(void) {
     volatile CinemaState *st = CST;
     if (st->hud_busy || *PTR_MENU_STATE != 0u) return;
     st->hud_busy = 1;
-    if (st->ui_menu) draw_lumix_settings();
-    else             draw_lumix_viewfinder();
+    if (st->ui_menu == 2u)      draw_lumix_playback();
+    else if (st->ui_menu == 1u) draw_lumix_settings();
+    else                        draw_lumix_viewfinder();
     st->hud_busy = 0;
 }
 
@@ -1018,6 +1642,18 @@ static void cinema_writer_thread(uint32_t arg) {
                 else if (st->flush_wait < 6u) st->flush_wait++;
                 else finalize_rvd_file();
             }
+        } else if (st->active == ACT_IDLE && st->ui_menu == 2u && st->ring_base != 0u) {
+            PbState *pb = (PbState *)st->ring_base;
+            if (pb->playing && pb->count > 0u && !pb->items[pb->cur].is_dng && pb->total_frames > 1u) {
+                pb->busy = 1u;
+                __sync_synchronize();
+                pb->cur_frame = (pb->cur_frame + 1u) % pb->total_frames;
+                if (pb_decode_current(pb, 0u) && pb->playing && st->ui_menu == 2u) {
+                    pb_draw_playing_frame(pb);
+                }
+                __sync_synchronize();
+                pb->busy = 0u;
+            }
         }
         FN_OS_SLEEP_MS(10u);
     }
@@ -1193,8 +1829,47 @@ uint32_t cinema_on_shutter(void) {
 uint32_t cinema_on_key(uint32_t msg) {
     volatile CinemaState *st = CST;
 
+    /* ======== A0. INSIDE NATIVE PANASONIC LUMIX PLAYBACK MODE ======== */
+    if (st->ui_menu == 2u) {
+        PbState *pb = (PbState *)st->ring_base;
+        if (!pb || msg == TP_PB_EXIT) {
+            pb_exit();
+            return 1u;
+        }
+        if (msg == TP_PB_PREV) {
+            pb_step_item(pb, -1);
+            return 1u;
+        }
+        if (msg == TP_PB_NEXT || msg == KEY_MODE) {
+            pb_step_item(pb, 1);
+            return 1u;
+        }
+        if (msg == TP_PB_PLAY || msg == KEY_SHUTTER) {
+            pb->del_confirm = 0u;
+            if (pb->count > 0u && !pb->items[pb->cur].is_dng && pb->total_frames > 1u) {
+                pb->playing = pb->playing ? 0u : 1u;
+                trigger_hud_redraw();
+            } else if (msg == KEY_SHUTTER) {
+                pb_exit();
+            }
+            return 1u;
+        }
+        if (msg == TP_PB_DEL) {
+            if (pb->count == 0u) return 1u;
+            if (!pb->del_confirm) {
+                pb->playing = 0u;
+                pb->del_confirm = 1u;
+                trigger_hud_redraw();
+            } else {
+                pb_delete_current(pb);
+            }
+            return 1u;
+        }
+        return 1u; /* Swallow stray touches while in LUMIX Playback */
+    }
+
     /* ======== A. INSIDE FULL-SCREEN PANASONIC LUMIX SETTINGS UI ======== */
-    if (st->ui_menu) {
+    if (st->ui_menu == 1u) {
         if (msg == TP_MENU_EXIT) {
             st->ui_menu = 0u;
             st->fmt_confirm = 0u;
@@ -1237,6 +1912,12 @@ uint32_t cinema_on_key(uint32_t msg) {
     }
 
     /* ======== B. LIVE LUMIX VIEWFINDER ======== */
+    if (msg == TP_VF_PB) {
+        if (st->active != ACT_IDLE) return 1u;
+        st->edit_focus = EDIT_NONE;
+        pb_enter();
+        return 1u;
+    }
     if (msg == TP_VF_MENU) {
         if (st->active != ACT_IDLE) return 1u;
         st->edit_focus = EDIT_NONE;
