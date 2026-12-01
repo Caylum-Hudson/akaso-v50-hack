@@ -26,10 +26,10 @@ STOCK_BRN = (
     "AKASO_V50 Pro_20181205_V6/AKASO_V50 Pro_20181205_V6/SPHOST.BRN"
 )
 SRC_C = "firmware/src/cinema_raw.c"
-OUT_DIR = "firmware/builds/V6_CINEMA_04"
+OUT_DIR = "firmware/builds/V6_CINEMA_05"
 OBJ_O = os.path.join(OUT_DIR, "cinema_raw.o")
 OUT_BRN = os.path.join(OUT_DIR, "SPHOST.BRN")
-BUILD_VER = b"TJT12052018_C4\x00"
+BUILD_VER = b"TJT12052018_C5\x00"
 
 VA_VERSION_STR      = 0x407C94EB
 VA_HOOK_KEY         = 0x4003251C
@@ -45,8 +45,8 @@ VA_SD_CAP_1         = 0x40001518
 VA_SD_CAP_2         = 0x4000154C
 VA_SD_CAP_3         = 0x40001554
 
-VA_CAVE1_START      = 0x403C3900
-VA_CAVE1_END        = 0x403C52A0  # 6,560 B — core cinema engine + trampolines
+VA_CAVE1_START      = 0x403E5300
+VA_CAVE1_END        = 0x403EB940  # 26,176 B — verified 0-ref dead UART gamma test cave!
 VA_CAVE2_START      = 0x403C2D00
 VA_CAVE2_END        = 0x403C37A0  # 2,720 B — .text.dng direct Adobe DNG 1.4 encoder
 VA_CAVE3_START      = 0x40026700

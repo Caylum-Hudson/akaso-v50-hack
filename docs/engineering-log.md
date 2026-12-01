@@ -199,6 +199,13 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - Replaced `scan_q2_cmd19()` with the exact proven 2D `(l, p)` centroid scanner on `(l << 5) | 0x08 | p` (matching `LE`'s `0xC9` / `0xAA` `64.26 MB/s` bit-exact record).
   - Updated `finalize_rvd_file()` to log the **actual post-write effective SD clock** (including `sd[0x71]` `÷ 2` detection) and `cinema_writer_thread()` to verify `FN_FS_WRITE(...) == total` on every frame.
 
+### `TJT12052018_C5` — Full Panasonic LUMIX Dark-Mode OS & Complete Settings Redesign (Zero Stock UI)
+- **Expanded Verified Code Cave (`0x403E5300..0x403EB940`, `26,176 B`):** Audited zero external branches/pointers in unreachable UART gamma test commands (`vflip`, `dwclip`, `ygamma`, `rgbgma`), giving `30 KB` total across 3 clean caves (`10,876/26,176 B` core + `2,648/2,720 B` `.text.dng` + `728/1,288 B` `.text.sdio`, `0` NEON/VFP, `0x1FC = 0x6d35aebc`).
+- **True 16-Bit RGB565 Custom Palette & Hardware Alpha (`0..128`):** Bypassed the 24-color stock LUT by calling `sp5kGfxAttrSet` (`0x4044AFC8`) directly with custom RGB565 dark-mode colors (Matte Obsidian `0x0841`, Carbon Rail `0x10A3`, Card `0x18E4`, Highlight `0x2167`, Panasonic LUMIX Gold `0xF524`, Cinema Red `0xE165`, Pro Cyan `0x2DBE`, Green `0x2689`) and verified `0..128` hardware alpha (`0x406D961F`), paired with `FN_OSD_CLEAR` (`0x40016BA4`) and crisp `ENGLISH_22.SFN` (`0x407C9876`) so zero stock icons ever appear.
+- **Full-Screen 4-Tab LUMIX Dark-Mode Settings UI (`REC` / `EXP` / `MON` / `SYS`):**
+  - Real live hardware controls: **`appVideoSizeSet` (`0x40033E24`)** (`4.3K 12b / 2.7K / 1080p60 / 1080p30 / 720p120`), **Shutter (`AUTO, 1/30..1/4000`)**, **ISO (`AUTO, 100..3200`)**, **WB Lock (`sp5kAwbModeSet` `0x40443034`)**, **Framing Guides (`2.39:1 / 3x3 / Corners / Off`)**, **HUD Style (`PRO / CLEAN`)**, **Gyro Log**, **Beep (`0x4000CBA4`)**, **2-Step Safe Format SD (`0x4000AC9C` + `0x4000AD14`)**, **Live 198 MHz Q2 Re-Tune**, and **Graphical Live Battery Meter (`0x40893678`)**.
+  - Hybrid Touch + 2-Button Navigation: Tap any left-rail tab, any setting card, or `< EXIT` directly — OR navigate hands-free with **Front `MODE` (next row / next tab)** and **Top `SHUTTER` (change / toggle / execute)**.
+
 ---
 
 ## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)
