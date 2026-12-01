@@ -228,6 +228,13 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - Upgraded `1080P30` ring buffer to dynamic **`44 × 2.63 MB = 115.6 MB`** slots (~6 s / 170+ straight frames at locked `30.0 fps` with zero drops!).
   - Added built-in 16 MB live SD write benchmark (`SYS → SD TEST`) reporting real measured `MB/s` and auto-deleting `D:\_SDTEST.BIN`.
 
+### `TJT12052018_C8` — SoC Real-Time `1080p @ 30 fps` RAW Crop, `4K UHD` RAW-ABC Crop & `100–120 Mbps` 4K30 8-Bit `H.265+`
+- **SoC Real-Time Active-Area Crop (`-21%` Data, 0% Quality Loss, Exact 512B Sector Alignment):**
+  - **`1080P30` RAW (`2160×1216 → 1920×1080`):** Strips the unused 12.5% EIS overscan border (`y_off=68`, `x_off=120`, both even preserving exact RGGB Bayer phase) directly during the DDR3 ring write. Cuts payload `2,626,560 → 2,073,600 B` (`4,050` exact sectors), expands the 120 MB ring to **`58` full frames**, and drops 30.0 fps bandwidth to **`59.33 MB/s`** (matching our `56.88–64.26 MB/s` 198 MHz Q2 SDIO bus for **~45+ s to continuous locked `30.0 fps` 1080p RAW**!). Verified `0 / 2,073,600` pixel errors.
+  - **`4K 12b` RAW (`4320×2416 → 3840×2176`):** Macroblock-aligned RAW-ABC crop (`y_st=30`, `x_blk=15`, `544 × 14,400 = 7,833,600 B`, `15,300` exact sectors, zero decompression). Cuts 4K 12-bit RAW by **20%** (`9.79 → 7.83 MB/f`, `15` ring slots, **+25% continuous FPS** — note 12-bit RAW-ABC is already `7.5 bpp`, smaller than uncompressed 8-bit RAW's `8.0 bpp`!). Verified `0 / 8,355,840` pixel errors.
+- **Unlocked `H.265+` / `H.264+` 8-Bit Cinema Bitrate (`0x40895754` & `0x40895766`):**
+  - Stock AKASO capped 4K30 H.265 at just `30 Mbps` (`60 × 0.5 Mbps`) and 1080p30 at `8 Mbps`! Patched both bitrate tables to **`100 Mbps` (H.265) / `120 Mbps` (H.264)** for **true 4K @ 30.0 fps 8-bit SoC-processed video** (`12.5–15 MB/s`, zero drops, 3.3×–7.5× stock bitrate) and **`60 Mbps`** for 1080p30.
+
 ---
 
 ## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)

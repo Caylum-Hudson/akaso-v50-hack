@@ -26,10 +26,10 @@ STOCK_BRN = (
     "AKASO_V50 Pro_20181205_V6/AKASO_V50 Pro_20181205_V6/SPHOST.BRN"
 )
 SRC_C = "firmware/src/cinema_raw.c"
-OUT_DIR = "firmware/builds/V6_CINEMA_07"
+OUT_DIR = "firmware/builds/V6_CINEMA_08"
 OBJ_O = os.path.join(OUT_DIR, "cinema_raw.o")
 OUT_BRN = os.path.join(OUT_DIR, "SPHOST.BRN")
-BUILD_VER = b"TJT12052018_C7\x00"
+BUILD_VER = b"TJT12052018_C8\x00"
 
 VA_VERSION_STR      = 0x407C94EB
 VA_HOOK_KEY         = 0x4003251C
@@ -44,6 +44,8 @@ VA_HOOK_OSD         = 0x400358CC
 VA_SD_CAP_1         = 0x40001518
 VA_SD_CAP_2         = 0x4000154C
 VA_SD_CAP_3         = 0x40001554
+VA_BR_H265_TBL      = 0x40895754  # 18 B: H.265 bitrate table (x 0.5 Mbps)
+VA_BR_H264_TBL      = 0x40895766  # 18 B: H.264 bitrate table (x 1.0 Mbps)
 
 VA_CAVE1_START      = 0x403E5300
 VA_CAVE1_END        = 0x403EB940  # 26,176 B — verified 0-ref dead UART gamma test cave!
@@ -307,8 +309,19 @@ def main():
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_1))[0] == enc_movw(0, 0x6440, cond=0x0)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_2))[0] == enc_movw(3, 0x6480, cond=0xE)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_3))[0] == 0x03A00B19
+    stock_br_h265 = bytes([60, 50, 40, 60, 55, 50, 22, 18, 16, 16, 12, 10, 16, 12, 10, 16, 12, 10])
+    stock_br_h264 = bytes([60, 50, 40, 60, 55, 50, 22, 18, 16, 16, 18, 16, 16, 12, 10, 12, 8, 6])
+    assert brn[va_to_brn(VA_BR_H265_TBL):va_to_brn(VA_BR_H265_TBL) + 18] == stock_br_h265
+    assert brn[va_to_brn(VA_BR_H264_TBL):va_to_brn(VA_BR_H264_TBL) + 18] == stock_br_h264
 
     brn[va_to_brn(VA_VERSION_STR):va_to_brn(VA_VERSION_STR) + 15] = BUILD_VER
+    # Unlock H.265+ (100 Mbps 4K30 / 60 Mbps 1080P30) & H.264+ (120 Mbps 4K30 / 60 Mbps 1080P30)
+    brn[va_to_brn(VA_BR_H265_TBL):va_to_brn(VA_BR_H265_TBL) + 18] = bytes([
+        200, 160, 120,  160, 140, 120,  140, 120, 100,  120, 100, 80,  120, 100, 80,  100, 80, 60
+    ])
+    brn[va_to_brn(VA_BR_H264_TBL):va_to_brn(VA_BR_H264_TBL) + 18] = bytes([
+        120, 100, 80,   100, 90, 80,    80, 70, 60,     60, 50, 40,    60, 50, 40,    50, 40, 30
+    ])
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_KEY), enc_b(VA_HOOK_KEY, key_tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_SHUTTER), enc_b(VA_HOOK_SHUTTER, shutter_tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_FRAME), enc_b(VA_HOOK_FRAME, va_on_frame, link=True))

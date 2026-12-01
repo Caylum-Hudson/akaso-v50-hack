@@ -21,9 +21,11 @@ import numpy as np
 from decode_v50_raw import decode_v50_raw
 
 KNOWN_MODES = {
-    9789632: (4320, 2416, "rawabc12"),   # 4.3K 16:9 12-bit RAW-ABC
+    9789632: (4320, 2416, "rawabc12"),   # 4.3K 16:9 12-bit RAW-ABC (full sensor)
+    7833600: (3840, 2176, "rawabc12"),   # 4K UHD 12-bit RAW-ABC (SoC EIS-cropped, 512B aligned)
     7776000: (3840, 2160, "rawabc12"),   # 4K UHD 16:9 12-bit RAW-ABC
-    2626560: (2160, 1216, "raw8"),       # 2K/1080p 8-bit Bayer
+    2626560: (2160, 1216, "raw8"),       # 2K/1080p 8-bit Bayer (full sensor)
+    2073600: (1920, 1080, "raw8"),       # 1080p 8-bit Bayer (SoC EIS-cropped, 512B aligned, 30fps!)
     2461696: (2160, 1216, "rawabc12"),   # 2K/1080p 12-bit RAW-ABC
 }
 

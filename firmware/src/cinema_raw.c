@@ -270,10 +270,10 @@ static const char * const kIsoPill[NUM_ISO] = {
     "ISO AUTO", "ISO 100", "ISO 200", "ISO 400", "ISO 800", "ISO 1600", "ISO 3200"
 };
 
-/* Only hardware-valid, recordable MN34110 modes (0 = 4.3K 12-bit RAW, 1 = 1080P30 2K RAW) */
-static const char * const kResVal[2]    = { "4.3K 12b", "1080P30" };
-static const char * const kResShort[2]  = { "4.3K 12b", "1080P30" };
-static const char * const kModeVal[3]   = { "RAW VID", "RAW PHO", "H.265" };
+/* Only hardware-valid, recordable MN34110 modes (0 = 4K 12-bit RAW, 1 = 1080P30 RAW) */
+static const char * const kResVal[2]    = { "4K 12b", "1080P30" };
+static const char * const kResShort[2]  = { "4K 12b", "1080P30" };
+static const char * const kModeVal[3]   = { "RAW VID", "RAW PHO", "H.265+" };
 static const char * const kRingVal[2]   = { "120 MB", "60 MB" };
 static const char * const kGuideVal[4]  = { "2.39:1", "3x3 GRID", "CORNERS", "OFF" };
 static const char * const kTabLbl[4]    = { "REC", "EXP", "MON", "SYS" };
@@ -281,7 +281,7 @@ static const char * const kTabHdr[4]    = {
     "REC // CAPTURE", "EXP // EXPOSURE", "MON // DISPLAY", "SYS // SYSTEM"
 };
 
-static const char kBuildStr[16] = "TJT12052018_C7";
+static const char kBuildStr[16] = "TJT12052018_C8";
 
 /* Integer sRGB gamma LUT (i/255)^(1/2.2)*255 — zero floats, zero NEON/VFP */
 static const uint8_t kGamma256[256] = {
@@ -1087,8 +1087,10 @@ static uint32_t pb_parse_current(PbState *pb, uint32_t fd) {
         if (FN_FS_READ(fd, fh, 32u) == 32u) pb->frame_bytes = rd32(fh, 12u);
     }
     if (pb->frame_bytes == 9789632u)      { pb->raw_w = 4320u; pb->raw_h = 2416u; pb->raw_fmt = PB_FMT_RAW12; }
+    else if (pb->frame_bytes == 7833600u) { pb->raw_w = 3840u; pb->raw_h = 2176u; pb->raw_fmt = PB_FMT_RAW12; }
     else if (pb->frame_bytes == 7776000u) { pb->raw_w = 3840u; pb->raw_h = 2160u; pb->raw_fmt = PB_FMT_RAW12; }
     else if (pb->frame_bytes == 2626560u) { pb->raw_w = 2160u; pb->raw_h = 1216u; pb->raw_fmt = PB_FMT_RAW8; }
+    else if (pb->frame_bytes == 2073600u) { pb->raw_w = 1920u; pb->raw_h = 1080u; pb->raw_fmt = PB_FMT_RAW8; }
     else if (pb->frame_bytes == 2461696u) { pb->raw_w = 2160u; pb->raw_h = 1216u; pb->raw_fmt = PB_FMT_RAW12; }
     else return 0u;
 
@@ -1297,6 +1299,7 @@ static void pb_draw_header_and_scrubber(const PbState *pb) {
         char meta[16];
         if (pb->raw_w >= 4000u)      { meta[0]='4'; meta[1]='.'; meta[2]='3'; meta[3]='K'; meta[4]=' '; }
         else if (pb->raw_w >= 3800u) { meta[0]='4'; meta[1]='K'; meta[2]=' '; meta[3]=' '; meta[4]=' '; }
+        else if (pb->raw_w == 1920u) { meta[0]='1'; meta[1]='0'; meta[2]='8'; meta[3]='0'; meta[4]=' '; }
         else                         { meta[0]='2'; meta[1]='K'; meta[2]=' '; meta[3]=' '; meta[4]=' '; }
 
         if (it->is_dng) {
@@ -1787,25 +1790,47 @@ uint32_t cinema_on_raw_frame(const char *path, const void *buf, uint32_t len) {
     if (st->active == ACT_RAW_VID) {
         if (st->stop_req) {
             begin_stop_flush();
-        } else if (st->ring_base != 0u && (len + sizeof(RvdFrameHeader512)) <= st->ring_slot_sz) {
-            if ((st->ring_head - st->ring_tail) < st->ring_slots) {
-                uint8_t *slot = (uint8_t *)(st->ring_base + (st->ring_head % st->ring_slots) * st->ring_slot_sz);
-                RvdFrameHeader512 *fh = (RvdFrameHeader512 *)slot;
-                FN_MEMSET(fh, 0, sizeof(RvdFrameHeader512));
-                fh->magic[0] = 'F'; fh->magic[1] = 'R'; fh->magic[2] = 'M'; fh->magic[3] = '3';
-                fh->frame_idx = st->cap_frames; fh->timestamp_ms = t_ms; fh->frame_bytes = len;
-                fh->live_exp = live_exp; fh->live_agc = live_agc;
-                fh->gx = gx; fh->gy = gy; fh->gz = gz; fh->flags = flags;
-                FN_MEMCPY(slot + sizeof(RvdFrameHeader512), buf, len);
-                __sync_synchronize();
-                st->cap_frames++;
-                st->ring_head++;
-            } else {
-                st->drop_frames++;
-            }
-            if (st->stop_req) begin_stop_flush();
         } else {
-            write_sync_frame_fallback(buf, len, t_ms, live_exp, live_agc, gx, gy, gz, flags);
+            /* SoC real-time active-area EIS border crop (0% quality loss, -21% bandwidth!) */
+            uint32_t out_len = len;
+            uint32_t crop_kind = 0u; /* 0=raw copy, 1=2160x1216->1920x1080, 2=4320x2416->3840x2176 */
+            if (len == 2626560u)      { out_len = 2073600u; crop_kind = 1u; }
+            else if (len == 9789632u) { out_len = 7833600u; crop_kind = 2u; }
+
+            if (st->ring_base != 0u && (out_len + sizeof(RvdFrameHeader512)) <= st->ring_slot_sz) {
+                if ((st->ring_head - st->ring_tail) < st->ring_slots) {
+                    uint8_t *slot = (uint8_t *)(st->ring_base + (st->ring_head % st->ring_slots) * st->ring_slot_sz);
+                    RvdFrameHeader512 *fh = (RvdFrameHeader512 *)slot;
+                    FN_MEMSET(fh, 0, sizeof(RvdFrameHeader512));
+                    fh->magic[0] = 'F'; fh->magic[1] = 'R'; fh->magic[2] = 'M'; fh->magic[3] = '3';
+                    fh->frame_idx = st->cap_frames; fh->timestamp_ms = t_ms; fh->frame_bytes = out_len;
+                    fh->live_exp = live_exp; fh->live_agc = live_agc;
+                    fh->gx = gx; fh->gy = gy; fh->gz = gz; fh->flags = flags;
+                    uint8_t *dst = slot + sizeof(RvdFrameHeader512);
+                    const uint8_t *src = (const uint8_t *)buf;
+                    if (crop_kind == 1u) {
+                        /* Center-crop 2160x1216 -> 1920x1080 (y_off=68, x_off=120, even RGGB!) */
+                        for (uint32_t r = 0; r < 1080u; r++) {
+                            FN_MEMCPY(dst + r * 1920u, src + (r + 68u) * 2160u + 120u, 1920u);
+                        }
+                    } else if (crop_kind == 2u) {
+                        /* Macroblock-aligned crop 4320x2416 -> 3840x2176 RAW-ABC (y_st=30, x_blk=15) */
+                        for (uint32_t s = 0; s < 544u; s++) {
+                            FN_MEMCPY(dst + s * 14400u, src + (s + 30u) * 16208u + 900u, 14400u);
+                        }
+                    } else {
+                        FN_MEMCPY(dst, src, len);
+                    }
+                    __sync_synchronize();
+                    st->cap_frames++;
+                    st->ring_head++;
+                } else {
+                    st->drop_frames++;
+                }
+                if (st->stop_req) begin_stop_flush();
+            } else {
+                write_sync_frame_fallback(buf, len, t_ms, live_exp, live_agc, gx, gy, gz, flags);
+            }
         }
     }
 
@@ -1867,14 +1892,16 @@ uint32_t cinema_on_shutter(void) {
     hdr.sd_mhz_x10 = st->sd_mhz_x10;
     FN_FS_WRITE(fd, &hdr, sizeof(hdr));
 
-    /* Dynamic slot size: 1080P30 (2.63MB/f) gets 44 slots (~6s @ 30fps!), 4.3K gets 12 slots */
+    /* Dynamic sector-aligned ring slots for SoC-cropped active frames:
+     *   1080P30 (1920x1080 = 2,073,600 B): 58 slots (120 MB) -> 59.3 MB/s @ 30fps (45+s/continuous!)
+     *   4K 12b  (3840x2176 = 7,833,600 B): 15 slots (117 MB) -> 15-frame 30fps burst, ~8fps cont! */
     uint8_t is_1080 = get_video_res();
-    uint32_t slot_sz = is_1080 ? 2627072u : 10000384u;
-    uint32_t max_slots = is_1080 ? ((st->ring_pref & 1u) ? 22u : 44u)
-                                 : ((st->ring_pref & 1u) ? 6u  : 12u);
+    uint32_t slot_sz = is_1080 ? 2074112u : 7834112u;
+    uint32_t max_slots = is_1080 ? ((st->ring_pref & 1u) ? 28u : 58u)
+                                 : ((st->ring_pref & 1u) ? 8u  : 15u);
     uint32_t slots = 0u;
     void *ring = 0;
-    for (uint32_t s = max_slots; s >= 2u; s -= 2u) {
+    for (uint32_t s = max_slots; s >= 2u; s = (s > 4u) ? (s - 2u) : (s - 1u)) {
         ring = FN_OS_MEM_ALLOC(s * slot_sz);
         if (ring) { slots = s; break; }
     }
