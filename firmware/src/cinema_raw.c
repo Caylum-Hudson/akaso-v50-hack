@@ -199,7 +199,7 @@ static const char * const kIsoLbl[NUM_ISO] = {
     "ISO:A", "ISO:100", "ISO:200", "ISO:400", "ISO:800", "ISO:1600", "ISO:3200"
 };
 
-static const char kBuildStr[16] = "TJT12052018_C3";
+static const char kBuildStr[16] = "TJT12052018_C4";
 
 __attribute__((noinline))
 static void fmt_u(uint32_t v, uint32_t digits, char *out) {
@@ -443,42 +443,56 @@ static void apply_exposure(void) {
     FN_PV_EXP_AGC_SET(exp, agc, 0);
 }
 
-/* ---- Proven Bit-Exact 198.00 MHz UHS-I SDR104 Q2 Turbo Lock ---- */
+/* ---- Proven Bit-Exact 198.00 MHz UHS-I SDR104 Q2 Turbo Lock (.text.sdio @ 0x40026700) ---- */
+/* 0x100040AD layout: [7:5]=latch l (0..7), [4]=pos_latch (0), [3]=clk_rvs (1=Q2), [2:0]=phase p (0..7) */
+#define SDIO_SEC __attribute__((section(".text.sdio"), noinline))
+
+SDIO_SEC
 static uint8_t scan_q2_cmd19(volatile uint8_t *sd, uint32_t *pass_out) {
-    uint32_t lo_ok = 0, hi_ok = 0, pass_cnt = 0;
+    uint8_t pass[64];
+    uint32_t pass_cnt = 0;
     uint32_t saved_to = FN_SD_TO_GET();
     FN_SD_TO_SET(0x64u);
     FN_SD_LOCK(1);
 
-    for (uint32_t ph = 0; ph < 64u; ph++) {
-        uint32_t reg = 0x80u | ph;
-        FN_SD_PHASE_SET(reg);
-        if (FN_SD_CMD19_ONE(sd, 0) == 0u) {
-            if (ph < 32u) lo_ok |= (1u << ph);
-            else          hi_ok |= (1u << (ph - 32u));
-            pass_cnt++;
+    for (uint32_t l = 0; l < 8u; l++) {
+        for (uint32_t p = 0; p < 8u; p++) {
+            uint32_t reg = (l << 5) | 0x08u | p; /* Q2: clk_rvs=1, pos_latch=0 */
+            FN_SD_PHASE_SET(reg);
+            uint8_t ok = (FN_SD_CMD19_ONE(sd, 0) == 0u) ? 1u : 0u;
+            pass[(l << 3) | p] = ok;
+            pass_cnt += ok;
         }
     }
 
     FN_SD_LOCK(0);
     FN_SD_TO_SET(saved_to);
     *pass_out = pass_cnt;
+    if (pass_cnt == 0u) return 0u;
 
-    uint32_t best_start = 0, best_len = 0, cur_start = 0, cur_len = 0;
-    for (uint32_t ph = 0; ph < 64u; ph++) {
-        uint32_t ok = (ph < 32u) ? ((lo_ok >> ph) & 1u) : ((hi_ok >> (ph - 32u)) & 1u);
-        if (ok) {
-            if (cur_len == 0) cur_start = ph;
-            cur_len++;
-            if (cur_len > best_len) { best_len = cur_len; best_start = cur_start; }
-        } else {
-            cur_len = 0;
+    uint32_t best_sc = 0, best_reg = 0xC9u;
+    for (uint32_t l = 0; l < 8u; l++) {
+        for (uint32_t p = 0; p < 8u; p++) {
+            if (!pass[(l << 3) | p]) continue;
+            uint32_t sc = 1u;
+            for (int32_t dl = -1; dl <= 1; dl++) {
+                int32_t nl = (int32_t)l + dl;
+                if (nl < 0 || nl > 7) continue;
+                for (int32_t dp = -1; dp <= 1; dp++) {
+                    int32_t np = (int32_t)p + dp;
+                    if (np >= 0 && np <= 7 && pass[(nl << 3) | np]) sc++;
+                }
+            }
+            if (sc > best_sc) {
+                best_sc = sc;
+                best_reg = (l << 5) | 0x08u | p;
+            }
         }
     }
-    return best_len ? (uint8_t)(0x80u | (best_start + (best_len >> 1))) : 0u;
+    return (uint8_t)best_reg;
 }
 
-__attribute__((noinline))
+SDIO_SEC
 static void lock_sdio_198mhz(void) {
     volatile CinemaState *st = CST;
     volatile uint8_t *sd = PTR_SD_CARD0;
@@ -723,8 +737,11 @@ static void finalize_rvd_file(void) {
         hdr.ae_mode     = (st->sh_idx == 0 && st->iso_idx == 0) ? 1u : 0u;
         hdr.exp1        = (st->sh_idx > 0 && st->sh_idx < NUM_SHUTTER) ? kShutterExp[st->sh_idx] : FN_SEN_EXP_GET(0);
         hdr.iso         = (st->iso_idx > 0 && st->iso_idx < NUM_ISO)   ? kIsoAgc[st->iso_idx]     : (int32_t)FN_SEN_AGC_GET(0);
+        /* Record ACTUAL post-write effective SD clock (detects any /2 fallback!) */
+        uint32_t post_clk = FN_SD_CLK_GET() / 100u;
+        if (PTR_SD_CARD0[0x71] != 7u) post_clk >>= 1;
         hdr.drop_frames = st->drop_frames;
-        hdr.sd_mhz_x10  = st->sd_mhz_x10;
+        hdr.sd_mhz_x10  = post_clk;
         hdr.frame_bytes = st->last_frame_bytes;
         hdr.duration_ms = FN_OS_TIME_GET() - st->start_ms;
         FN_FS_SEEK64(st->fd, 0ULL, 0u);
@@ -755,11 +772,13 @@ static void cinema_writer_thread(uint32_t arg) {
                 RvdFrameHeader512 *fh = (RvdFrameHeader512 *)slot;
                 /* Exact 512-byte sector-aligned single DMA write! */
                 uint32_t total = (uint32_t)sizeof(RvdFrameHeader512) + fh->frame_bytes;
+                uint32_t ok = 0u;
                 if (st->fd != 0u) {
-                    FN_FS_WRITE(st->fd, slot, total);
+                    ok = (FN_FS_WRITE(st->fd, slot, total) == total) ? 1u : 0u;
                 }
                 st->last_frame_bytes = fh->frame_bytes;
-                st->wr_frames++;
+                if (ok) st->wr_frames++;
+                else    st->drop_frames++;
                 __sync_synchronize();
                 st->ring_tail++;
                 uint32_t now = FN_OS_TIME_GET();

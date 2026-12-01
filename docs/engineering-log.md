@@ -193,6 +193,12 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - **Direct On-Camera Adobe DNG 1.4 Photo Writer (`.text.dng` @ `0x403C2D00`):** `RAW PHO` now unpacks V50 RAW-ABC on the Cortex-A7 CPU (pure ARM32 integer, 0 NEON) and streams a standards-compliant 512B-aligned 16-bit **`D:\IMG_xxx.DNG`** directly to the SD card — verified **`0 / 10,437,120` pixel errors** vs Python decoder and natively recognized by macOS CoreImage (`com.adobe.raw-image`, `4320×2416` 16-bit).
   - **Full-Res `4320×2416` Apple ProRes 422 HQ `.mov` Pipeline:** Added vectorized full-res Bayer demosaicing (`tools/decode_rvd.py`), native macOS AVFoundation ProRes 422 HQ encoder (`tools/make_prores_mov.swift`), and double-clickable SD-card converter (`tools/Convert_RAW_to_Video.command`).
 
+### `TJT12052018_C4` — True `Q2` Phase Register Fix (`(l<<5)|0x08|p`), Post-Write SDIO Verification & Tri-Cave Layout
+- **Root-Cause Catch on `C1–C3` Sustained Rate (`19.5 MB/s` instead of `64.26 MB/s`):** Real-hardware `CIN_001.RVD` (`2160×1216` 1080p mode) burst 12 straight frames at exact **`30.0 fps` (`32–34 ms/frame`)** into the 120 MB DDR3 ring, then stalled `3.3 s` and drained at `19.5 MB/s` (`7.5 fps`). Auditing `cinema_raw.c` against `LE` (`lab_v2.c`) caught a 1-line bit-layout typo in `scan_q2_cmd19`: `0x80 | ph` instead of **`(l << 5) | 0x08 | p`** (`bits[7:5]=latch`, `bit[4]=pos_latch=0`, `bit[3]=clk_rvs=1`, `bits[2:0]=phase`), causing `C1–C3` to pick a bad `Q0` tap that triggered `reduceSdClk` retries (`198 → 99 → 49.5 MHz`) on the first write!
+- **`TJT12052018_C4` Fix (Tri-Cave: `6,080/6,560 B` @ `0x403C3900`, `2,648/2,720 B` @ `0x403C2D00`, `700/1,288 B` @ `0x40026700`, `0` NEON/VFP, `0x1FC = 0x29689da9`):**
+  - Replaced `scan_q2_cmd19()` with the exact proven 2D `(l, p)` centroid scanner on `(l << 5) | 0x08 | p` (matching `LE`'s `0xC9` / `0xAA` `64.26 MB/s` bit-exact record).
+  - Updated `finalize_rvd_file()` to log the **actual post-write effective SD clock** (including `sd[0x71]` `÷ 2` detection) and `cinema_writer_thread()` to verify `FN_FS_WRITE(...) == total` on every frame.
+
 ---
 
 ## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)
