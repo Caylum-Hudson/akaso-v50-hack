@@ -26,10 +26,10 @@ STOCK_BRN = (
     "AKASO_V50 Pro_20181205_V6/AKASO_V50 Pro_20181205_V6/SPHOST.BRN"
 )
 SRC_C = "firmware/src/cinema_raw.c"
-OUT_DIR = "firmware/builds/V6_CINEMA_08"
+OUT_DIR = "firmware/builds/V6_CINEMA_09"
 OBJ_O = os.path.join(OUT_DIR, "cinema_raw.o")
 OUT_BRN = os.path.join(OUT_DIR, "SPHOST.BRN")
-BUILD_VER = b"TJT12052018_C8\x00"
+BUILD_VER = b"TJT12052018_C9\x00"
 
 VA_VERSION_STR      = 0x407C94EB
 VA_HOOK_KEY         = 0x4003251C
@@ -40,6 +40,7 @@ VA_VIDEOPV_EPILOGUE = 0x400326C4
 VA_HOOK_FRAME       = 0x40401D70
 VA_SKIP_STOCK_TP    = 0x400358B8
 VA_HOOK_OSD         = 0x400358CC
+VA_HOOK_REC_OSD     = 0x400358E0  # appVideoRecOsdShow -> LUMIX H.265+ rec HUD
 
 VA_SD_CAP_1         = 0x40001518
 VA_SD_CAP_2         = 0x4000154C
@@ -247,6 +248,7 @@ def main():
     va_on_frame   = exports["cinema_on_raw_frame"]
     va_on_key     = exports["cinema_on_key"]
     va_on_osd     = exports["cinema_on_osd_draw"]
+    va_on_rec_osd = exports["cinema_on_h265_rec_osd"]
 
     used1 = (code1_va + len(blob1)) - VA_CAVE1_START
     cap1  = VA_CAVE1_END - VA_CAVE1_START
@@ -306,6 +308,7 @@ def main():
     assert struct.unpack_from("<I", brn, va_to_brn(VA_HOOK_FRAME))[0] == enc_b(VA_HOOK_FRAME, 0x405C238C, link=True)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SKIP_STOCK_TP))[0] == enc_b(VA_SKIP_STOCK_TP, 0x40041DB8, link=True)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_HOOK_OSD))[0] == enc_b(VA_HOOK_OSD, 0x400159F4, link=False)
+    assert struct.unpack_from("<I", brn, va_to_brn(VA_HOOK_REC_OSD))[0] == 0xE3500000  # cmp r0, #0
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_1))[0] == enc_movw(0, 0x6440, cond=0x0)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_2))[0] == enc_movw(3, 0x6480, cond=0xE)
     assert struct.unpack_from("<I", brn, va_to_brn(VA_SD_CAP_3))[0] == 0x03A00B19
@@ -315,18 +318,20 @@ def main():
     assert brn[va_to_brn(VA_BR_H264_TBL):va_to_brn(VA_BR_H264_TBL) + 18] == stock_br_h264
 
     brn[va_to_brn(VA_VERSION_STR):va_to_brn(VA_VERSION_STR) + 15] = BUILD_VER
-    # Unlock H.265+ (100 Mbps 4K30 / 60 Mbps 1080P30) & H.264+ (120 Mbps 4K30 / 60 Mbps 1080P30)
+    # V50-safe boosted H.265+ (60 Mbps 4K30 = 2x stock / 36 Mbps 1080P30 = 4.5x stock)
+    # & H.264+ (75 Mbps 4K30 / 36 Mbps 1080P30) within HEVC Level 5.1/5.2 FIFO limits
     brn[va_to_brn(VA_BR_H265_TBL):va_to_brn(VA_BR_H265_TBL) + 18] = bytes([
-        200, 160, 120,  160, 140, 120,  140, 120, 100,  120, 100, 80,  120, 100, 80,  100, 80, 60
+        120, 100, 80,   100, 90, 80,    84, 72, 60,     72, 60, 48,    72, 60, 48,    60, 48, 36
     ])
     brn[va_to_brn(VA_BR_H264_TBL):va_to_brn(VA_BR_H264_TBL) + 18] = bytes([
-        120, 100, 80,   100, 90, 80,    80, 70, 60,     60, 50, 40,    60, 50, 40,    50, 40, 30
+         75,  65, 55,    70, 60, 50,    48, 40, 32,     36, 30, 24,    36, 30, 24,    30, 24, 18
     ])
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_KEY), enc_b(VA_HOOK_KEY, key_tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_SHUTTER), enc_b(VA_HOOK_SHUTTER, shutter_tramp_va, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_FRAME), enc_b(VA_HOOK_FRAME, va_on_frame, link=True))
     struct.pack_into("<I", brn, va_to_brn(VA_SKIP_STOCK_TP), 0xE1A00000)
     struct.pack_into("<I", brn, va_to_brn(VA_HOOK_OSD), enc_b(VA_HOOK_OSD, va_on_osd, link=False))
+    struct.pack_into("<I", brn, va_to_brn(VA_HOOK_REC_OSD), enc_b(VA_HOOK_REC_OSD, va_on_rec_osd, link=False))
     struct.pack_into("<I", brn, va_to_brn(VA_SD_CAP_1), enc_movw(0, 0xD0C0, cond=0x0))
     struct.pack_into("<I", brn, va_to_brn(VA_SD_CAP_2), enc_movw(3, 0xD0C0, cond=0xE))
     struct.pack_into("<I", brn, va_to_brn(VA_SD_CAP_3), enc_movw(0, 0xD0C0, cond=0x0))

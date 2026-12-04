@@ -98,6 +98,7 @@
 #define PTR_UI_SETTING      ((volatile uint8_t *)0x40904288)
 #define PTR_VIEW_PARAM_PTR  ((volatile uint8_t * volatile *)0x408936A4)
 #define PTR_BATTERY_LEVEL   ((volatile uint32_t *)0x40893678) /* *(0x40893618 + 0x60) */
+#define PTR_H265_REC_SEC    ((volatile uint32_t *)0x4089560C) /* gVideoCB.recSec */
 
 /* Physical buttons & Custom LUMIX Touch Messages (all 0xF1xxxxxx -> Hook K!) */
 #define KEY_SHUTTER         0xF1001000u
@@ -281,7 +282,7 @@ static const char * const kTabHdr[4]    = {
     "REC // CAPTURE", "EXP // EXPOSURE", "MON // DISPLAY", "SYS // SYSTEM"
 };
 
-static const char kBuildStr[16] = "TJT12052018_C8";
+static const char kBuildStr[16] = "TJT12052018_C9";
 
 /* Integer sRGB gamma LUT (i/255)^(1/2.2)*255 — zero floats, zero NEON/VFP */
 static const uint8_t kGamma256[256] = {
@@ -593,12 +594,16 @@ static uint8_t get_video_res(void) {
     return (sz >= 2u) ? 1u : 0u;
 }
 
+static void apply_exposure(void);
+
 static void set_video_res(uint8_t idx) {
     uint8_t hw = (idx & 1u) ? 3u : 0u; /* 0 = 4K/4.3K 12b (0x3C), 3 = 1080P30 2K (0x3A) */
     volatile uint8_t *vp = *PTR_VIEW_PARAM_PTR;
     if (vp) vp[4] = hw;
     PTR_UI_SETTING[0x0A] = hw;
     FN_VIDEO_SIZE_SET();
+    FN_OS_SLEEP_MS(120u); /* Let sp5kModeSet(0x21) settle before redrawing Settings UI */
+    apply_exposure();     /* Preserve manual Shutter/ISO/WB across sensor mode switch */
     FN_USER_SET_SAVE(PTR_UI_SETTING);
 }
 
@@ -1295,23 +1300,22 @@ static void pb_draw_header_and_scrubber(const PbState *pb) {
         name[7] = 0;
         lumix_text(13, 4, TCOL_WHITE, name);
 
-        /* Top-center: Resolution + Frame/Index Counter */
+        /* Top-center: Resolution + 3-Digit Frame Counter (up to 999/999) */
         char meta[16];
-        if (pb->raw_w >= 4000u)      { meta[0]='4'; meta[1]='.'; meta[2]='3'; meta[3]='K'; meta[4]=' '; }
-        else if (pb->raw_w >= 3800u) { meta[0]='4'; meta[1]='K'; meta[2]=' '; meta[3]=' '; meta[4]=' '; }
-        else if (pb->raw_w == 1920u) { meta[0]='1'; meta[1]='0'; meta[2]='8'; meta[3]='0'; meta[4]=' '; }
-        else                         { meta[0]='2'; meta[1]='K'; meta[2]=' '; meta[3]=' '; meta[4]=' '; }
-
         if (it->is_dng) {
+            meta[0]='4'; meta[1]='.'; meta[2]='3'; meta[3]='K'; meta[4]=' ';
             meta[5]='D'; meta[6]='N'; meta[7]='G'; meta[8]=0;
             lumix_text(118, 4, TCOL_CYAN, meta);
         } else {
             uint32_t cf = pb->cur_frame + 1u;
             uint32_t tf = pb->total_frames;
-            if (cf > 99u) cf = 99u;
-            if (tf > 99u) tf = 99u;
-            fmt_u(cf, 2u, &meta[5]); meta[7] = '/'; fmt_u(tf, 2u, &meta[8]); meta[10] = 0;
-            lumix_text(118, 4, pb->playing ? TCOL_AMBER : TCOL_LGRAY, meta);
+            if (cf > 999u) cf = 999u;
+            if (tf > 999u) tf = 999u;
+            if (pb->raw_w >= 3800u)      { meta[0]='4'; meta[1]='K'; meta[2]=' '; }
+            else if (pb->raw_w == 1920u) { meta[0]='H'; meta[1]='D'; meta[2]=' '; }
+            else                         { meta[0]='2'; meta[1]='K'; meta[2]=' '; }
+            fmt_u(cf, 3u, &meta[3]); meta[6] = '/'; fmt_u(tf, 3u, &meta[7]); meta[10] = 0;
+            lumix_text(116, 4, pb->playing ? TCOL_AMBER : TCOL_LGRAY, meta);
         }
     } else {
         lumix_rect(4, 3, 4, 22, RGB_LUMIX_GOLD, ALPHA_OPAQUE);
@@ -1508,8 +1512,69 @@ static void draw_cinema_ui(void) {
 
 /* Hook C (0x400358CC): tail-called at end of appVideoOsdShow before OSD refresh */
 void cinema_on_osd_draw(uint32_t refresh_flag) {
+    (void)refresh_flag;
     draw_cinema_ui();
-    FN_OSD_REFRESH(refresh_flag);
+    /* Always flush LCD (appVideoPreview passes 0 after H.265+ stop & res switch!) */
+    FN_OSD_REFRESH(1u);
+}
+
+/* Hook D (0x400358E0): replaces stock appVideoRecOsdShow during H.265+ recording */
+void cinema_on_h265_rec_osd(void) {
+    volatile CinemaState *st = CST;
+    if (st->hud_busy) return;
+    st->hud_busy = 1;
+    FN_OSD_CLEAR();
+    ensure_lumix_font();
+
+    /* 1. Keep user's LUMIX framing guides active during H.265+ recording */
+    if (st->guide_mode == GUIDE_SCOPE239) {
+        lumix_line(0,  56, 319,  56, RGB_GUIDE_DIM, ALPHA_GUIDE);
+        lumix_line(0, 184, 319, 184, RGB_GUIDE_DIM, ALPHA_GUIDE);
+    } else if (st->guide_mode == GUIDE_THIRDS) {
+        lumix_line(106, 30, 106, 203, RGB_GUIDE_DIM, ALPHA_GUIDE);
+        lumix_line(213, 30, 213, 203, RGB_GUIDE_DIM, ALPHA_GUIDE);
+        lumix_line(0,   88, 319,  88, RGB_GUIDE_DIM, ALPHA_GUIDE);
+        lumix_line(0,  146, 319, 146, RGB_GUIDE_DIM, ALPHA_GUIDE);
+    }
+
+    /* 2. Sleek Translucent LUMIX Top Recording Bar */
+    lumix_rect(0, 0, 320, 28, RGB_HEADER_BG, ALPHA_BAR);
+    lumix_line(0, 28, 319, 28, RGB_DIVIDER, ALPHA_OPAQUE);
+    lumix_rect(4, 3, 98, 22, RGB_CARD_BG, ALPHA_OPAQUE);
+    lumix_rect(4, 3, 4, 22, RGB_CINEMA_RED, ALPHA_OPAQUE);
+    lumix_text(13, 4, TCOL_AMBER, "H.265+");
+
+    /* Live red tally dot + MM:SS elapsed timer from gVideoCB.recSec (0x4089560C) */
+    uint32_t sec = *PTR_H265_REC_SEC;
+    uint32_t mins = sec / 60u, rem = sec - mins * 60u;
+    char tbuf[8];
+    fmt_u(mins, 2u, &tbuf[0]); tbuf[2] = ':'; fmt_u(rem, 2u, &tbuf[3]); tbuf[5] = 0;
+    lumix_rect(114, 10, 7, 7, RGB_CINEMA_RED, ALPHA_OPAQUE);
+    lumix_text(125, 4, TCOL_RED, tbuf);
+
+    /* Resolution + Battery */
+    lumix_text(204, 4, TCOL_LGRAY, get_video_res() ? "1080P" : "4K30");
+    uint32_t bat = *PTR_BATTERY_LEVEL;
+    if (bat > 3u) bat = 3u;
+    lumix_frame(284, 7, 26, 14, RGB_DIVIDER, ALPHA_OPAQUE);
+    lumix_rect(310, 11, 3, 6, RGB_DIVIDER, ALPHA_OPAQUE);
+    uint16_t bcol = (bat == 0u) ? RGB_CINEMA_RED : (bat == 1u ? RGB_LUMIX_GOLD : RGB_PRO_GREEN);
+    uint32_t bw = (bat == 0u) ? 5u : (bat == 1u ? 10u : (bat == 2u ? 16u : 22u));
+    lumix_rect(286, 9, (int32_t)bw, 10, bcol, ALPHA_OPAQUE);
+
+    /* 3. Bottom Translucent Exposure & Stop Hint Bar */
+    lumix_rect(0, 204, 320, 36, RGB_OBSIDIAN, ALPHA_BAR);
+    lumix_line(0, 204, 319, 204, RGB_DIVIDER, ALPHA_OPAQUE);
+    uint8_t si = (st->sh_idx < NUM_SHUTTER) ? st->sh_idx : 0u;
+    uint8_t ii = (st->iso_idx < NUM_ISO) ? st->iso_idx : 0u;
+    lumix_rect(4, 208, 96, 28, RGB_CARD_BG, ALPHA_OPAQUE);
+    lumix_text(10, 212, si ? TCOL_AMBER : TCOL_LGRAY, kShutterPill[si]);
+    lumix_rect(104, 208, 98, 28, RGB_CARD_BG, ALPHA_OPAQUE);
+    lumix_text(110, 212, ii ? TCOL_CYAN : TCOL_LGRAY, kIsoPill[ii]);
+    lumix_rect(206, 208, 110, 28, RGB_CARD_SEL, ALPHA_OPAQUE);
+    lumix_frame(206, 208, 110, 28, RGB_CINEMA_RED, ALPHA_OPAQUE);
+    lumix_text(215, 212, TCOL_WHITE, "OK: STOP");
+    st->hud_busy = 0;
 }
 
 __attribute__((noinline))

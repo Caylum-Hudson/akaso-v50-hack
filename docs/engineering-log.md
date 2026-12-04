@@ -235,6 +235,17 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
 - **Unlocked `H.265+` / `H.264+` 8-Bit Cinema Bitrate (`0x40895754` & `0x40895766`):**
   - Stock AKASO capped 4K30 H.265 at just `30 Mbps` (`60 × 0.5 Mbps`) and 1080p30 at `8 Mbps`! Patched both bitrate tables to **`100 Mbps` (H.265) / `120 Mbps` (H.264)** for **true 4K @ 30.0 fps 8-bit SoC-processed video** (`12.5–15 MB/s`, zero drops, 3.3×–7.5× stock bitrate) and **`60 Mbps`** for 1080p30.
 
+### `TJT12052018_C9` — Real-Hardware `C8` Telemetry (`29.98 fps` 0-Drop 1080p RAW), LUMIX `H.265+` Rec HUD, 999-Frame Playback & Res-Switch Fix
+- **Real-Hardware `C8` Verification:**
+  - `CIN_003.RVD` (`1920×1080` SoC-cropped 8-bit RAW, `591.1 MB`): **`285` straight frames, `0` dropped**, exact **`29.98 fps`** (`9.472 s`, `33 ms` median, max `47 ms`, locked `198.0 MHz`)!
+  - `CIN_006.RVD` (`3840×2176` SoC-cropped 12-bit RAW-ABC, `501.4 MB`): **`64` frames, `7.05 fps` avg (`+46%` over `C6`), `52.70 MB/s` sustained**, locked `198.0 MHz`!
+  - `IMG_004.DNG` & `IMG_005.DNG` (`20.87 MB` each): back-to-back **freeze-free** `4320×2416` 16-bit Adobe DNG 1.4 photos verified natively by macOS `sips`.
+- **Root-Cause Fixes in `TJT12052018_C9`:**
+  - **Hook D (`0x400358E0` → `cinema_on_h265_rec_osd`):** Replaces stock `appVideoRecOsdShow` during `H.265+` recording with our dark-mode LUMIX recording HUD (red `H.265+` badge, live `MM:SS` tally from `gVideoCB.recSec` @ `0x4089560C`, framing guides, active Shutter/ISO, `OK: STOP`).
+  - **OSD Refresh Fix (`cinema_on_osd_draw` → always `FN_OSD_REFRESH(1u)`) + `set_video_res` Settle (`120 ms` + `apply_exposure`):** Fixed `appVideoPreview`'s `appVideoOsdShow(0, ...)` (`0x400321EC`) leaving the old screen frozen after `H.265+` recording stopped AND glitching the Settings UI during `4K 12b ↔ 1080P30` sensor mode switches.
+  - **3-Digit Playback Counter (`001/999`):** Removed the 2-digit `99` cap in `pb_draw_header_and_scrubber` so long `1080P30` clips (`285+` frames) count cleanly all the way through.
+  - **V50-Safe `H.265+` Bitrates (`60 Mbps` 4K30 H.265 / `75 Mbps` H.264, `36 Mbps` 1080P30):** Brought bitrates inside the V50 HEVC Level 5.1/5.2 hardware FIFO limit (`2×–4.5×` stock) to prevent `[h265] error -> Delete %s`.
+
 ---
 
 ## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)
