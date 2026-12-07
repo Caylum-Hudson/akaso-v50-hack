@@ -246,6 +246,10 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
   - **3-Digit Playback Counter (`001/999`):** Removed the 2-digit `99` cap in `pb_draw_header_and_scrubber` so long `1080P30` clips (`285+` frames) count cleanly all the way through.
   - **V50-Safe `H.265+` Bitrates (`60 Mbps` 4K30 H.265 / `75 Mbps` H.264, `36 Mbps` 1080P30):** Brought bitrates inside the V50 HEVC Level 5.1/5.2 hardware FIFO limit (`2×–4.5×` stock) to prevent `[h265] error -> Delete %s`.
 
+### `TJT12052018_CA` — Edge-to-Edge Full-Screen Recording Preview & 5-Second Auto Screen-Off
+- **Full-Screen Recording Preview (`RAW VID` & `H.265+`):** Pressing Record hides both top and bottom HUD bars so the live camera preview fills 100% of the `320×240` LCD, leaving only the user's framing guides and a compact floating `(6, 6, 86×22)` translucent `● MM:SS` tally pill (automatically restoring the full LUMIX Viewfinder HUD on stop).
+- **Hardware 5-Second Auto Screen-Off (`sp5kDispAttrSet` @ `0x40446080` + `sp5kGpioWrite(3, 0x20, 0)` @ `0x405F1D88`):** Reversed the stock LCD power-save handler (`0x4000408C..0x400041C0`). 5 seconds after recording starts (`RAW VID` or `H.265+`), turns off the display engine (`IMG` + `OSD`) and LCD backlight GPIO to save battery, registers a full-screen touch zone so tapping anywhere (or pressing a button) immediately wakes the screen without interrupting recording, and auto-wakes when recording stops.
+
 ---
 
 ## 3. Built-In Firmware Findings for Next Phase (1080p24+ 12-Bit RAW)

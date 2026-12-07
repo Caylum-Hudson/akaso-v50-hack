@@ -60,6 +60,9 @@
 #define FN_DISK_ACTIVE_GET  ((uint32_t (*)(void))0x4000AC9C)
 #define FN_DISK_FORMAT      ((uint32_t (*)(uint32_t))0x4000AD14)
 #define FN_BEEP_VOL_SET     ((void (*)(uint32_t))0x4000CBA4)
+#define FN_DISP_ATTR_SET    ((void (*)(uint32_t, uint32_t, uint32_t))0x40446080)
+#define FN_GPIO_READ        ((uint32_t (*)(uint32_t, uint32_t, uint32_t *))0x405F1D44)
+#define FN_GPIO_WRITE       ((uint32_t (*)(uint32_t, uint32_t, uint32_t))0x405F1D88)
 
 /* SDIO 198 MHz Q2 Turbo APIs */
 #define FN_SD_CLK_GET       ((uint32_t (*)(void))0x405F9A40)
@@ -194,7 +197,7 @@ typedef struct {
     uint8_t  in_frame;         /* 1 while thrSaveRaw inside callback */
     uint8_t  sd_std_mode;      /* 0=198M Q2 Turbo, 1=99M Stock */
     uint8_t  flush_wait;       /* Drain wait ticks */
-    uint8_t  pad0;
+    uint8_t  scr_sleep;        /* Recording screen-off: 0=armed(5s), 1=off, 2=woken */
     uint16_t file_seq;         /* Next clip/photo index */
     uint16_t ring_slots;       /* Allocated ring slot count */
     uint16_t drop_frames;      /* Dropped frames */
@@ -282,7 +285,7 @@ static const char * const kTabHdr[4]    = {
     "REC // CAPTURE", "EXP // EXPOSURE", "MON // DISPLAY", "SYS // SYSTEM"
 };
 
-static const char kBuildStr[16] = "TJT12052018_C9";
+static const char kBuildStr[16] = "TJT12052018_CA";
 
 /* Integer sRGB gamma LUT (i/255)^(1/2.2)*255 — zero floats, zero NEON/VFP */
 static const uint8_t kGamma256[256] = {
@@ -699,6 +702,59 @@ static void ensure_lumix_font(void) {
     if (p) FN_OSD_FONT_SET(p);
 }
 
+static void lcd_set_power(uint32_t on) {
+    if (on) {
+        FN_DISP_ATTR_SET(0u, 0x0Eu, 1u);
+        FN_DISP_ATTR_SET(0u, 0x08u, 1u);
+        FN_GPIO_WRITE(3u, 0x20u, 0x20u);
+    } else {
+        FN_DISP_ATTR_SET(0u, 0x0Eu, 0u);
+        FN_DISP_ATTR_SET(0u, 0x08u, 0u);
+        FN_GPIO_WRITE(3u, 0x20u, 0u);
+    }
+}
+
+static uint32_t lcd_is_on(void) {
+    uint32_t val = 1u;
+    FN_GPIO_READ(3u, 0x20u, &val);
+    return (val != 0u) ? 1u : 0u;
+}
+
+static void draw_framing_guides(uint8_t gm) {
+    if (gm == GUIDE_SCOPE239) {
+        lumix_line(0,  56, 319,  56, RGB_GUIDE_DIM, ALPHA_GUIDE);
+        lumix_line(0, 184, 319, 184, RGB_GUIDE_DIM, ALPHA_GUIDE);
+    } else if (gm == GUIDE_THIRDS) {
+        lumix_line(106, 0, 106, 239, RGB_GUIDE_DIM, ALPHA_GUIDE);
+        lumix_line(213, 0, 213, 239, RGB_GUIDE_DIM, ALPHA_GUIDE);
+        lumix_line(0,  80, 319,  80, RGB_GUIDE_DIM, ALPHA_GUIDE);
+        lumix_line(0, 160, 319, 160, RGB_GUIDE_DIM, ALPHA_GUIDE);
+    } else if (gm == GUIDE_CORNERS) {
+        lumix_line(14,  18,  28,  18, RGB_GUIDE_DIM, ALPHA_OPAQUE);
+        lumix_line(14,  18,  14,  32, RGB_GUIDE_DIM, ALPHA_OPAQUE);
+        lumix_line(291, 18, 305,  18, RGB_GUIDE_DIM, ALPHA_OPAQUE);
+        lumix_line(305, 18, 305,  32, RGB_GUIDE_DIM, ALPHA_OPAQUE);
+        lumix_line(14, 220,  28, 220, RGB_GUIDE_DIM, ALPHA_OPAQUE);
+        lumix_line(14, 206,  14, 220, RGB_GUIDE_DIM, ALPHA_OPAQUE);
+        lumix_line(291,220, 305, 220, RGB_GUIDE_DIM, ALPHA_OPAQUE);
+        lumix_line(305,206, 305, 220, RGB_GUIDE_DIM, ALPHA_OPAQUE);
+    }
+}
+
+/* Minimal floating corner tally pill for 100% full-screen live recording preview */
+static void draw_fullscreen_rec_pill(uint32_t sec, uint8_t is_saving) {
+    lumix_rect(6, 6, 86, 22, RGB_HEADER_BG, ALPHA_BAR);
+    if (is_saving) {
+        lumix_text(13, 7, TCOL_AMBER, "SAVING");
+    } else {
+        uint32_t mins = sec / 60u, rem = sec - mins * 60u;
+        char tbuf[8];
+        fmt_u(mins, 2u, &tbuf[0]); tbuf[2] = ':'; fmt_u(rem, 2u, &tbuf[3]); tbuf[5] = 0;
+        lumix_rect(12, 13, 7, 7, RGB_CINEMA_RED, ALPHA_OPAQUE);
+        lumix_text(24, 7, TCOL_RED, tbuf);
+    }
+}
+
 /* ---- Viewfinder Status Text (shared by full HUD + 500ms REC timer) ---- */
 static void draw_vf_status_text(void) {
     volatile CinemaState *st = CST;
@@ -706,7 +762,7 @@ static void draw_vf_status_text(void) {
     if (st->active == ACT_RAW_VID) {
         uint32_t sec = (FN_OS_TIME_GET() - st->start_ms) / 1000u;
         uint32_t mins = sec / 60u, rem = sec - mins * 60u;
-        lumix_rect(128, 10, 7, 7, RGB_CINEMA_RED, ALPHA_OPAQUE); /* Red tally dot */
+        lumix_rect(128, 10, 7, 7, RGB_CINEMA_RED, ALPHA_OPAQUE);
         fmt_u(mins, 2u, &buf[0]); buf[2] = ':'; fmt_u(rem, 2u, &buf[3]); buf[5] = 0;
         lumix_text(139, 4, TCOL_RED, buf);
     } else if (st->active == ACT_FLUSHING) {
@@ -727,11 +783,17 @@ static void draw_vf_status_text(void) {
 static void draw_vf_status_only(void) {
     volatile CinemaState *st = CST;
     if (st->hud_busy || st->ui_menu || *PTR_MENU_STATE != 0u) return;
+    if ((st->active == ACT_RAW_VID || st->active == ACT_FLUSHING) && st->scr_sleep == 1u) return;
     st->hud_busy = 1;
     FN_OSD_REFRESH(0u);
     ensure_lumix_font();
-    lumix_rect(122, 0, 96, 27, RGB_HEADER_BG, ALPHA_BAR);
-    draw_vf_status_text();
+    if (st->active == ACT_RAW_VID || st->active == ACT_FLUSHING) {
+        uint32_t sec = (FN_OS_TIME_GET() - st->start_ms) / 1000u;
+        draw_fullscreen_rec_pill(sec, (st->active == ACT_FLUSHING) ? 1u : 0u);
+    } else {
+        lumix_rect(122, 0, 96, 27, RGB_HEADER_BG, ALPHA_BAR);
+        draw_vf_status_text();
+    }
     FN_OSD_REFRESH(1u);
     st->hud_busy = 0;
 }
@@ -744,26 +806,17 @@ static void draw_lumix_viewfinder(void) {
     FN_OSD_CLEAR();
     ensure_lumix_font();
 
-    /* 2. Framing Guides in Center Viewfinder (2.39:1 / 3x3 / Corners / Off) */
-    if (st->guide_mode == GUIDE_SCOPE239) {
-        /* 2.39:1 Anamorphic Cinema Scope guide lines (y=56 & y=184) */
-        lumix_line(0,  56, 319,  56, RGB_GUIDE_DIM, ALPHA_GUIDE);
-        lumix_line(0, 184, 319, 184, RGB_GUIDE_DIM, ALPHA_GUIDE);
-    } else if (st->guide_mode == GUIDE_THIRDS) {
-        /* Rule-of-Thirds 3x3 Grid */
-        lumix_line(106, 30, 106, 203, RGB_GUIDE_DIM, ALPHA_GUIDE);
-        lumix_line(213, 30, 213, 203, RGB_GUIDE_DIM, ALPHA_GUIDE);
-        lumix_line(0,   88, 319,  88, RGB_GUIDE_DIM, ALPHA_GUIDE);
-        lumix_line(0,  146, 319, 146, RGB_GUIDE_DIM, ALPHA_GUIDE);
-    } else if (st->guide_mode == GUIDE_CORNERS) {
-        lumix_line(14,  40,  28,  40, RGB_GUIDE_DIM, ALPHA_OPAQUE);
-        lumix_line(14,  40,  14,  54, RGB_GUIDE_DIM, ALPHA_OPAQUE);
-        lumix_line(291, 40, 305,  40, RGB_GUIDE_DIM, ALPHA_OPAQUE);
-        lumix_line(305, 40, 305,  54, RGB_GUIDE_DIM, ALPHA_OPAQUE);
-        lumix_line(14, 192,  28, 192, RGB_GUIDE_DIM, ALPHA_OPAQUE);
-        lumix_line(14, 178,  14, 192, RGB_GUIDE_DIM, ALPHA_OPAQUE);
-        lumix_line(291,192, 305, 192, RGB_GUIDE_DIM, ALPHA_OPAQUE);
-        lumix_line(305,178, 305, 192, RGB_GUIDE_DIM, ALPHA_OPAQUE);
+    /* 2. Framing Guides (2.39:1 / 3x3 / Corners / Off) */
+    draw_framing_guides(st->guide_mode);
+
+    /* Full-screen edge-to-edge preview while recording RAW VID (no top/bottom bars!) */
+    if (st->active == ACT_RAW_VID || st->active == ACT_FLUSHING) {
+        uint32_t sec = (FN_OS_TIME_GET() - st->start_ms) / 1000u;
+        draw_fullscreen_rec_pill(sec, (st->active == ACT_FLUSHING) ? 1u : 0u);
+        /* Full-screen touch target so tapping anywhere wakes screen from 5s auto-off */
+        FN_TP_DEL(-1, 0u);
+        FN_TP_ADD(0u, 0u, 320u, 240u, TP_VF_CENTER, 1u, 1u, 0u, 0u, 0u);
+        return;
     }
 
     /* 3. Sleek Translucent Top Bar (y=0..28) */
@@ -1513,67 +1566,43 @@ static void draw_cinema_ui(void) {
 /* Hook C (0x400358CC): tail-called at end of appVideoOsdShow before OSD refresh */
 void cinema_on_osd_draw(uint32_t refresh_flag) {
     (void)refresh_flag;
+    volatile CinemaState *st = CST;
+    if (st->active == ACT_IDLE && st->scr_sleep != 0u) {
+        st->scr_sleep = 0u;
+        lcd_set_power(1u);
+    }
     draw_cinema_ui();
     /* Always flush LCD (appVideoPreview passes 0 after H.265+ stop & res switch!) */
     FN_OSD_REFRESH(1u);
 }
 
-/* Hook D (0x400358E0): replaces stock appVideoRecOsdShow during H.265+ recording */
+/* Hook D (0x400358E0): full-screen H.265+ recording HUD + 5s auto screen-off */
 void cinema_on_h265_rec_osd(void) {
     volatile CinemaState *st = CST;
     if (st->hud_busy) return;
+    uint32_t sec = *PTR_H265_REC_SEC;
+
+    /* 5 seconds after recording starts -> turn off LCD backlight until interaction */
+    if (st->scr_sleep == 0u && sec >= 5u) {
+        st->scr_sleep = 1u;
+        lcd_set_power(0u);
+        return;
+    }
+    if (st->scr_sleep == 1u) {
+        if (!lcd_is_on()) return; /* Still asleep; stay dark to preserve battery */
+        st->scr_sleep = 2u;       /* User interacted -> stay awake for rest of clip */
+    }
+
     st->hud_busy = 1;
     FN_OSD_CLEAR();
     ensure_lumix_font();
-
-    /* 1. Keep user's LUMIX framing guides active during H.265+ recording */
-    if (st->guide_mode == GUIDE_SCOPE239) {
-        lumix_line(0,  56, 319,  56, RGB_GUIDE_DIM, ALPHA_GUIDE);
-        lumix_line(0, 184, 319, 184, RGB_GUIDE_DIM, ALPHA_GUIDE);
-    } else if (st->guide_mode == GUIDE_THIRDS) {
-        lumix_line(106, 30, 106, 203, RGB_GUIDE_DIM, ALPHA_GUIDE);
-        lumix_line(213, 30, 213, 203, RGB_GUIDE_DIM, ALPHA_GUIDE);
-        lumix_line(0,   88, 319,  88, RGB_GUIDE_DIM, ALPHA_GUIDE);
-        lumix_line(0,  146, 319, 146, RGB_GUIDE_DIM, ALPHA_GUIDE);
+    draw_framing_guides(st->guide_mode);
+    draw_fullscreen_rec_pill(sec, 0u);
+    if (sec == 0u) {
+        /* Full-screen touch target so tapping anywhere wakes screen from 5s auto-off */
+        FN_TP_DEL(-1, 0u);
+        FN_TP_ADD(0u, 0u, 320u, 240u, TP_VF_CENTER, 1u, 1u, 0u, 0u, 0u);
     }
-
-    /* 2. Sleek Translucent LUMIX Top Recording Bar */
-    lumix_rect(0, 0, 320, 28, RGB_HEADER_BG, ALPHA_BAR);
-    lumix_line(0, 28, 319, 28, RGB_DIVIDER, ALPHA_OPAQUE);
-    lumix_rect(4, 3, 98, 22, RGB_CARD_BG, ALPHA_OPAQUE);
-    lumix_rect(4, 3, 4, 22, RGB_CINEMA_RED, ALPHA_OPAQUE);
-    lumix_text(13, 4, TCOL_AMBER, "H.265+");
-
-    /* Live red tally dot + MM:SS elapsed timer from gVideoCB.recSec (0x4089560C) */
-    uint32_t sec = *PTR_H265_REC_SEC;
-    uint32_t mins = sec / 60u, rem = sec - mins * 60u;
-    char tbuf[8];
-    fmt_u(mins, 2u, &tbuf[0]); tbuf[2] = ':'; fmt_u(rem, 2u, &tbuf[3]); tbuf[5] = 0;
-    lumix_rect(114, 10, 7, 7, RGB_CINEMA_RED, ALPHA_OPAQUE);
-    lumix_text(125, 4, TCOL_RED, tbuf);
-
-    /* Resolution + Battery */
-    lumix_text(204, 4, TCOL_LGRAY, get_video_res() ? "1080P" : "4K30");
-    uint32_t bat = *PTR_BATTERY_LEVEL;
-    if (bat > 3u) bat = 3u;
-    lumix_frame(284, 7, 26, 14, RGB_DIVIDER, ALPHA_OPAQUE);
-    lumix_rect(310, 11, 3, 6, RGB_DIVIDER, ALPHA_OPAQUE);
-    uint16_t bcol = (bat == 0u) ? RGB_CINEMA_RED : (bat == 1u ? RGB_LUMIX_GOLD : RGB_PRO_GREEN);
-    uint32_t bw = (bat == 0u) ? 5u : (bat == 1u ? 10u : (bat == 2u ? 16u : 22u));
-    lumix_rect(286, 9, (int32_t)bw, 10, bcol, ALPHA_OPAQUE);
-
-    /* 3. Bottom Translucent Exposure & Stop Hint Bar */
-    lumix_rect(0, 204, 320, 36, RGB_OBSIDIAN, ALPHA_BAR);
-    lumix_line(0, 204, 319, 204, RGB_DIVIDER, ALPHA_OPAQUE);
-    uint8_t si = (st->sh_idx < NUM_SHUTTER) ? st->sh_idx : 0u;
-    uint8_t ii = (st->iso_idx < NUM_ISO) ? st->iso_idx : 0u;
-    lumix_rect(4, 208, 96, 28, RGB_CARD_BG, ALPHA_OPAQUE);
-    lumix_text(10, 212, si ? TCOL_AMBER : TCOL_LGRAY, kShutterPill[si]);
-    lumix_rect(104, 208, 98, 28, RGB_CARD_BG, ALPHA_OPAQUE);
-    lumix_text(110, 212, ii ? TCOL_CYAN : TCOL_LGRAY, kIsoPill[ii]);
-    lumix_rect(206, 208, 110, 28, RGB_CARD_SEL, ALPHA_OPAQUE);
-    lumix_frame(206, 208, 110, 28, RGB_CINEMA_RED, ALPHA_OPAQUE);
-    lumix_text(215, 212, TCOL_WHITE, "OK: STOP");
     st->hud_busy = 0;
 }
 
@@ -1715,9 +1744,11 @@ static void finalize_rvd_file(void) {
     }
     st->active = ACT_IDLE;
     st->stop_req = 0;
+    st->scr_sleep = 0u;
+    lcd_set_power(1u);
     st->status_until_ms = FN_OS_TIME_GET() + 2500u;
     st->file_seq = (uint16_t)((st->file_seq + 1u) % 1000u);
-    draw_vf_status_only();
+    trigger_hud_redraw(); /* Restore full LUMIX Viewfinder HUD after full-screen recording */
 }
 
 static void cinema_writer_thread(uint32_t arg) {
@@ -1738,7 +1769,15 @@ static void cinema_writer_thread(uint32_t arg) {
                 __sync_synchronize();
                 st->ring_tail++;
                 uint32_t now = FN_OS_TIME_GET();
-                if ((now - last_hud) >= 500u) {
+                if (st->active == ACT_RAW_VID) {
+                    if (st->scr_sleep == 0u && (now - st->start_ms) >= 5000u) {
+                        st->scr_sleep = 1u;
+                        lcd_set_power(0u);
+                    } else if (st->scr_sleep == 1u && lcd_is_on()) {
+                        st->scr_sleep = 2u; /* User woke screen -> keep awake */
+                    }
+                }
+                if (st->scr_sleep != 1u && (now - last_hud) >= 500u) {
                     last_hud = now;
                     draw_vf_status_only();
                 }
@@ -1785,6 +1824,8 @@ __attribute__((noinline))
 static void begin_stop_flush(void) {
     volatile CinemaState *st = CST;
     request_pvraw_stop();
+    st->scr_sleep = 2u;
+    lcd_set_power(1u); /* Wake LCD immediately when user stops recording */
     if (st->ring_base != 0u) {
         st->flush_wait = 0;
         st->active = ACT_FLUSHING;
@@ -1910,6 +1951,8 @@ uint32_t cinema_on_shutter(void) {
     if (st->ui_menu) return 1u;
 
     if (st->mode == MODE_H265_PRO) {
+        st->scr_sleep = 0u;
+        lcd_set_power(1u);
         lock_sdio_198mhz(0u);
         apply_exposure();
         return 0u;
@@ -1982,6 +2025,8 @@ uint32_t cinema_on_shutter(void) {
     st->ring_slot_sz = slot_sz;
     st->start_ms     = FN_OS_TIME_GET();
     st->stop_req     = 0;
+    st->scr_sleep    = 0u;
+    lcd_set_power(1u);
     st->active       = ACT_RAW_VID;
 
     trigger_hud_redraw();
@@ -1992,6 +2037,14 @@ uint32_t cinema_on_shutter(void) {
 /* ---- Hook K (0x4003251C): Unified Hybrid Touch + 2-Button Controller ---- */
 uint32_t cinema_on_key(uint32_t msg) {
     volatile CinemaState *st = CST;
+
+    /* Any touch or button wakes the LCD immediately if recording screen-off is active */
+    if (st->scr_sleep == 1u) {
+        st->scr_sleep = 2u;
+        lcd_set_power(1u);
+        draw_vf_status_only();
+        return 1u;
+    }
 
     /* ======== A0. INSIDE NATIVE PANASONIC LUMIX PLAYBACK MODE ======== */
     if (st->ui_menu == 2u) {
