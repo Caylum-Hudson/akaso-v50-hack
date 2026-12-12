@@ -172,7 +172,7 @@ def write_dng(
         (278, 4, 1, pack_val(4, [H])),
         (279, 4, 1, pack_val(4, [len(raw_bytes)])),
         (284, 3, 1, pack_val(3, [1])),
-        (305, 2, len("OpenCinemaRAW C3") + 1, pack_val(2, "OpenCinemaRAW C3")),
+        (305, 2, len("OpenCinemaRAW v10") + 1, pack_val(2, "OpenCinemaRAW v10")),
         (33421, 3, 2, pack_val(3, [2, 2])),
         (33422, 1, 4, cfa),
         (34665, 4, 1, None),
@@ -438,6 +438,12 @@ def main():
                 "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le",
                 mov_path
             ], check=True)
+        else:
+            print(
+                f"Note: Decoded PNG frames saved to {out_dir}. "
+                f"To encode Apple ProRes 422 HQ (.mov), install ffmpeg or compile:\n"
+                f"  swiftc -O tools/make_prores_mov.swift -o tools/make_prores_mov"
+            )
 
 
 if __name__ == "__main__":

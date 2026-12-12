@@ -1,15 +1,18 @@
 /*
- * AKASO V50 Pro V6 — Open CinemaRAW v6 / LUMIX Dark-Mode OS (TJT12052018_C6)
+ * AKASO V50 Pro V6 — Open CinemaRAW v10 / LUMIX Dark-Mode OS (TJT12052018_CA)
  *
- * Full ground-up UI, Settings & Native RAW Playback inspired by modern
- * Panasonic LUMIX (S5 II / GH6 / GH7) dark-mode cinema cameras — ZERO old UI:
- *   - True custom 16-bit RGB565 dark-mode palette + translucent alpha HUD bars
- *     via direct sp5kGfxAttrSet (0x4044AFC8) & crisp ENGLISH_22.SFN typography.
+ * Full ground-up OS, Settings, RAW Capture & Native Playback inspired by
+ * Panasonic LUMIX (S5 II / GH6 / GH7) dark-mode cinema cameras — zero stock UI:
+ *   - Custom 16-bit RGB565 dark-mode palette + hardware alpha HUD bars via
+ *     sp5kGfxAttrSet (0x4044AFC8) & ENGLISH_22.SFN typography.
+ *   - Edge-to-edge full-screen recording preview (RAW VID & H.265+) with
+ *     floating tally pill + 5-second hardware LCD auto-sleep (tap to wake).
  *   - Full-screen 4-Tab LUMIX Dark-Mode Settings UI (REC / EXP / MON / SYS)
- *     with live hardware controls & hybrid Touch + 2-Button navigation.
+ *     with live hardware controls, built-in 16 MB SD speed test, and hybrid
+ *     Touch + 2-Button navigation.
  *   - Native Panasonic LUMIX Dark-Mode RAW Playback (ui_menu == 2):
- *       * Plays .RVD RAW videos (4.3K 12-bit RAW-ABC & 2K 8-bit Bayer, v2/v3)
- *         and views on-camera 16-bit .DNG photos directly on the 320x240 LCD!
+ *       * Plays .RVD RAW videos (4K/4.3K 12-bit RAW-ABC & 1080p/2K 8-bit Bayer,
+ *         v2/v3, up to 999 frames) and views 16-bit .DNG photos on the 320x240 LCD.
  *       * Direct-to-framebuffer RGB565 blitter (sp5kGfxPageCapabGet + D-cache
  *         clean), integer sRGB gamma LUT (0 NEON/VFP), auto-exposure + WB.
  *       * Async video playback (PLAY/PAUSE), < PREV / NEXT >, 2-step safe DEL
@@ -17,7 +20,10 @@
  *   - Core Cinema Engine:
  *       * Fixed Q2 2D centroid 198.00 MHz SDR104 tuner ((l<<5)|0x08|p -> 64.26 MB/s)
  *       * 512-byte sector-aligned .RVD ("V50LAB03") + 120 MB DDR3 ring + prio 0x10 writer
+ *       * Real-time SoC active-area crop: 1920x1080 30.0 fps RAW (58-slot ring)
+ *         and 3840x2176 4K UHD 12-bit RAW-ABC (15-slot ring)
  *       * Direct on-camera 4.3K 16-bit Adobe DNG 1.4 photos (D:\IMG_xxx.DNG)
+ *       * Boosted V50-safe H.265+ (60 Mbps 4K30 / 36 Mbps 1080p30) & H.264+
  *
  * Tri-Cave Verified Placement (0 external callers, 0 NEON/VFP):
  *   - Cave 1 (core + UI + PB): 0x403E5300..0x403EB940 (26,176 B)
@@ -220,7 +226,7 @@ _Static_assert(sizeof(CinemaState) <= 72, "CinemaState must fit in 72B dead BSS"
 /* RVD v3 Sector-Aligned File & Frame Headers (exact 512 bytes each!) */
 typedef struct {
     char     magic[8];         /* "V50LAB03" */
-    char     build[16];        /* "TJT12052018_C5\0\0" */
+    char     build[16];        /* "TJT12052018_CA\0\0" */
     uint32_t req_frames;
     uint32_t ae_mode;
     int32_t  exp1;

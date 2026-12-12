@@ -1,34 +1,37 @@
 #!/usr/bin/env python3
 """
 Compile firmware/src/cinema_raw.c (ARMv7-A soft-float, 0 NEON/VFP) and inject into
-stock V6_181205 SPHOST.BRN to build AKASO V50 Pro Open CinemaRAW v3 (TJT12052018_C3).
+stock V6_181205 SPHOST.BRN to build AKASO V50 Pro Open CinemaRAW v10 (TJT12052018_CA).
 
-Hooks installed:
+Hooks & patches installed:
   1. SDIO 198 MHz SDR104 unlock   : 0x40001518, 0x4000154C, 0x40001554 -> 0xD0C0
-  2. Hook K (Physical Key Handler): 0x4003251C -> key_trampoline -> cinema_on_key
-  3. Hook A (Shutter Capture)     : 0x400325D0 -> shutter_trampoline -> cinema_on_shutter
-  4. Hook B (RAW Frame Callback)  : 0x40401D70 -> bl cinema_on_raw_frame
-  5. Skip stock preview arrows    : 0x400358B8 -> nop
-  6. Hook C (Cinema HUD Overlay)  : 0x400358CC -> b cinema_on_osd_draw
+  2. H.265+ / H.264+ bitrates     : 0x40895754 (60 Mbps 4K30), 0x40895766 (75 Mbps 4K30)
+  3. Hook K (Physical/Touch Keys) : 0x4003251C -> key_trampoline -> cinema_on_key
+  4. Hook A (Shutter Capture)     : 0x400325D0 -> shutter_trampoline -> cinema_on_shutter
+  5. Hook B (RAW Frame Callback)  : 0x40401D70 -> bl cinema_on_raw_frame
+  6. Skip stock preview touch UI  : 0x400358B8 -> nop
+  7. Hook C (LUMIX Viewfinder UI) : 0x400358CC -> b cinema_on_osd_draw
+  8. Hook D (LUMIX H.265+ Rec UI) : 0x400358E0 -> b cinema_on_h265_rec_osd
 
-Two verified 0-caller dead UART cmd_sd caves:
-  - Primary cave   : 0x403C3900..0x403C52A0 (6,560 B) — core cinema engine + trampolines
-  - Secondary cave : 0x403C2D00..0x403C37A0 (2,720 B) — .text.dng direct Adobe DNG 1.4 encoder
+Three verified 0-caller dead UART/test caves (30,184 B total):
+  - Cave 1 (core + UI + PB): 0x403E5300..0x403EB940 (26,176 B)
+  - Cave 2 (.text.dng)     : 0x403C2D00..0x403C37A0 (2,720 B)
+  - Cave 3 (.text.sdio)    : 0x40026700..0x40026C08 (1,288 B)
 """
+import argparse
 import os
 import struct
 import subprocess
+import sys
 import capstone
 
 BASE = 0x40000000
-STOCK_BRN = (
+DEFAULT_STOCK_BRN = (
     "firmware/extracted/AKASO_V50 Pro_20181205_V6/"
     "AKASO_V50 Pro_20181205_V6/AKASO_V50 Pro_20181205_V6/SPHOST.BRN"
 )
 SRC_C = "firmware/src/cinema_raw.c"
-OUT_DIR = "firmware/builds/V6_CINEMA_10"
-OBJ_O = os.path.join(OUT_DIR, "cinema_raw.o")
-OUT_BRN = os.path.join(OUT_DIR, "SPHOST.BRN")
+DEFAULT_OUT_DIR = "firmware/builds/V6_CINEMA_10"
 BUILD_VER = b"TJT12052018_CA\x00"
 
 VA_VERSION_STR      = 0x407C94EB
@@ -225,14 +228,43 @@ def link_elf32_arm_tri(obj_path, base1_va, base2_va, base3_va):
 
 
 def main():
-    os.makedirs(OUT_DIR, exist_ok=True)
+    parser = argparse.ArgumentParser(
+        description="Build AKASO V50 Pro Open CinemaRAW v10 (TJT12052018_CA) from stock V6_181205 SPHOST.BRN."
+    )
+    parser.add_argument(
+        "--stock-brn",
+        default=DEFAULT_STOCK_BRN,
+        help="Path to stock TJT12052018_V6 SPHOST.BRN (not redistributed in this repo).",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=DEFAULT_OUT_DIR,
+        help=f"Output build directory (default: {DEFAULT_OUT_DIR}).",
+    )
+    args = parser.parse_args()
+
+    stock_brn = args.stock_brn
+    out_dir = args.out_dir
+    obj_o = os.path.join(out_dir, "cinema_raw.o")
+    out_brn = os.path.join(out_dir, "SPHOST.BRN")
+
+    if not os.path.isfile(stock_brn):
+        print(
+            f"Error: Stock V6 firmware not found at {stock_brn!r}.\n"
+            f"Supply your own official AKASO V50 Pro TJT12052018_V6 SPHOST.BRN via:\n"
+            f"  python3 tools/build_cinema_raw.py --stock-brn /path/to/SPHOST.BRN",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    os.makedirs(out_dir, exist_ok=True)
     cmd = [
         "clang", "--target=armv7a-none-eabi", "-marm", "-mcpu=cortex-a7",
         "-mfloat-abi=soft", "-mfpu=none", "-mno-unaligned-access",
         "-Oz", "-ffreestanding", "-fno-pic", "-fno-builtin", "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
         "-Wall", "-Wextra", "-Wno-unused-parameter",
-        "-c", SRC_C, "-o", OBJ_O,
+        "-c", SRC_C, "-o", obj_o,
     ]
     print("Compiling:", " ".join(cmd))
     subprocess.run(cmd, check=True)
@@ -243,7 +275,7 @@ def main():
     key_tramp_sz = 10 * 4
     code1_va = key_tramp_va + key_tramp_sz
 
-    blob1, blob2, blob3, exports, exec_ranges = link_elf32_arm_tri(OBJ_O, code1_va, VA_CAVE2_START, VA_CAVE3_START)
+    blob1, blob2, blob3, exports, exec_ranges = link_elf32_arm_tri(obj_o, code1_va, VA_CAVE2_START, VA_CAVE3_START)
     va_on_shutter = exports["cinema_on_shutter"]
     va_on_frame   = exports["cinema_on_raw_frame"]
     va_on_key     = exports["cinema_on_key"]
@@ -294,7 +326,7 @@ def main():
     ]
     key_tramp_blob = b"".join(struct.pack("<I", w) for w in key_tramp_insns)
 
-    brn = bytearray(open(STOCK_BRN, "rb").read())
+    brn = bytearray(open(stock_brn, "rb").read())
     orig_len = len(brn)
     off3, = struct.unpack_from("<I", brn, 20 + 2 * 4)
     assert off3 == 0x612120
@@ -350,7 +382,7 @@ def main():
     final_sum = sum(struct.unpack_from(f"<{len(brn) // 4}I", brn, 0)) & 0xFFFFFFFF
     assert final_sum == 0
 
-    with open(OUT_BRN, "wb") as f:
+    with open(out_brn, "wb") as f:
         f.write(brn)
 
     # Mandatory ISA safety check: 0 NEON/VFP across ALL executable code in ALL 3 caves!
@@ -369,7 +401,7 @@ def main():
                 neon_hits.append(f"0x{insns[0].address:08x}: {insns[0].mnemonic} {insns[0].op_str}")
     assert not neon_hits, f"NEON/VFP instructions found in executable code! {neon_hits}"
 
-    print(f"\nBuilt {OUT_BRN} ({len(brn)} bytes)")
+    print(f"\nBuilt {out_brn} ({len(brn)} bytes)")
     print(f"  Version         : {BUILD_VER.decode().rstrip(chr(0))}")
     print(f"  Checksum @ 0x1FC: 0x{new_chk:08x} (whole-file u32 sum = 0x{final_sum:08x})")
     print(f"  ISA safety check: 0 NEON/VFP instructions across ALL 3 caves (PASS)")

@@ -1,0 +1,4 @@
+# Core runtime dependencies for building Open CinemaRAW & decoding RAW video/photos
+capstone>=5.0.0
+numpy>=1.26.0
+Pillow>=10.0.0

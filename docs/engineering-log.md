@@ -1,4 +1,4 @@
-# AKASO V50 Pro Reverse-Engineering & Lab Firmware Log (`L1 → LH`)
+# AKASO V50 Pro Reverse-Engineering & Open CinemaRAW Log (`L1 → LJ`, `C1 → CA`)
 
 Detailed chronological engineering notebook capturing every discovery, firmware address, hardware register, bug post-mortem, and benchmark dataset for future writeups and video breakdowns.
 
@@ -258,8 +258,8 @@ Detailed chronological engineering notebook capturing every discovery, firmware 
 
 ---
 
-## 4. Hand-Soldered PCB Mod Blueprint (Targeting `65–75 MB/s` @ `198 MHz`)
-`L8`/`L9` proved the V50 SoC & 1.8V rail already lock `198.00 MHz` SDR104 cleanly on reads, while TX writes suffer signal-integrity degradation above `130 MHz` (with a sharp resonance notch at `148.5 MHz`). To stabilize `162–198 MHz` for `65–75 MB/s` (enough for 1080p30/4K higher-FPS RAW):
+## 4. Optional Hand-Soldered PCB Mod Blueprint (Pushing Past the 198 MHz / 64.78 MB/s Software Ceiling)
+The pure-software 4-quadrant `Q2` tuner (`LC–LE`) already locks `198.00 MHz` SDR104 cleanly at `64.78 MB/s` (`0` bit errors / 268M bits) with zero soldering. For anyone attempting to push past the `198 MHz` PHY wall (`216+ MHz` / `70–75 MB/s`), `L8`/`L9`/`LD` showed TX signal-integrity limits and a `148.5 MHz` resonance notch that could be improved via:
 1. **Local `VDD_SD` Bulk + HF Decoupling:** Solder **`10 µF` + `0.1 µF` X5R/X7R MLCC** directly across microSD **Pin 4 (`VDD`)** and **Pin 6 (`VSS`)** to eliminate 300–400 mA NAND write droop.
 2. **Low-Capacitance ESD Protection:** Remove/bypass high-capacitance (`5–15 pF`) ESD TVS diodes on `CLK / CMD / DAT0–3` (or swap to `<0.5 pF` parts like `TPD4E05U06` / `PESD5V0U1UL`).
 3. **Series Damping Resistors:** Replace oversized (`33–100 Ω`) EMI resistors on `DAT0–3`/`CMD` with **`0–10 Ω`** and on `CLK` with **`15–22 Ω`** to damp reflections at 150–198 MHz.
