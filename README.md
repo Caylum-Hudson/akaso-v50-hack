@@ -2,7 +2,7 @@
 
 Open CinemaRAW is a firmware patch for the **V50 Pro V6**. It records Bayer video to microSD, saves DNG stills in-camera and gives you manual shutter and ISO control. All three work without soldering.
 
-[Sample frames](#sample-frames) · [Build and install](#build-and-install) · [Convert a clip](#convert-a-clip) · [Engineering log](docs/engineering-log.md)
+[Live demo](https://caylum-hudson.github.io/akaso-v50-hack/) · [Sample frames](#sample-frames) · [Build and install](#build-and-install) · [Convert a clip](#convert-a-clip) · [Engineering log](docs/engineering-log.md)
 
 > [!WARNING]
 > **V6 hardware only.** Check your camera revision before flashing. The builder requires the official `TJT12052018_V6` image, even if your V6 camera shipped with `TJT08302018_V6`. Never flash this on V4, V5 or an unknown revision. A failed update can brick the camera.
